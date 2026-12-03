@@ -1027,6 +1027,7 @@ async def api_toggle_chat_ai(request: Request):
                     UPDATE conversations 
                     SET human_takeover = 0, admin_takeover = 0, ai_enabled = 1,
                         takeover_at = NULL, takeover_by = NULL, takeover_reason = NULL,
+                        ai_resumed_at = CURRENT_TIMESTAMP,
                         conversation_version = COALESCE(conversation_version, 1) + 1,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
@@ -1041,6 +1042,7 @@ async def api_toggle_chat_ai(request: Request):
                         UPDATE conversations 
                         SET human_takeover = 0, admin_takeover = 0, ai_enabled = 1,
                             takeover_at = NULL, takeover_by = NULL, takeover_reason = NULL,
+                            ai_resumed_at = CURRENT_TIMESTAMP,
                             conversation_version = COALESCE(conversation_version, 1) + 1,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE sender_id LIKE ? OR sender_id = ?
@@ -1050,6 +1052,7 @@ async def api_toggle_chat_ai(request: Request):
                         UPDATE conversations 
                         SET human_takeover = 0, admin_takeover = 0, ai_enabled = 1,
                             takeover_at = NULL, takeover_by = NULL, takeover_reason = NULL,
+                            ai_resumed_at = CURRENT_TIMESTAMP,
                             conversation_version = COALESCE(conversation_version, 1) + 1,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE sender_id = ?
@@ -1463,6 +1466,18 @@ async def api_facebook_subscribe():
     """Forces subscription of the Facebook Page to Meta Webhook events (feed, messages)."""
     res = subscribe_facebook_page_webhooks()
     return res
+
+@app.get("/api/facebook/check-admin-reply/{sender_id}")
+async def api_facebook_check_admin_reply(sender_id: str, page_id: Optional[str] = Query(None), workspace_id: int = Query(1)):
+    """Checks live Graph API conversation messages for any human admin reply to this Facebook customer."""
+    from app.channels.facebook import detect_facebook_human_admin_reply_via_graph, get_fb_token
+    pid = page_id or get_setting("fb_page_id") or settings.FB_PAGE_ID or "105116472071659"
+    p_conn = get_connected_page(pid)
+    tok = (p_conn.get("page_access_token") if p_conn else None) or get_fb_token(pid)
+    res = detect_facebook_human_admin_reply_via_graph(
+        sender_id=sender_id, page_id=pid, page_token=tok, workspace_id=workspace_id
+    )
+    return {"success": True, "sender_id": sender_id, "page_id": pid, "result": res}
 
 @app.post("/api/facebook/scan-comments")
 async def api_facebook_scan_comments(page_id: Optional[str] = Query(None)):

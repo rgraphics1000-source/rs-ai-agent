@@ -487,7 +487,8 @@ def init_db():
         ("takeover_at", "TIMESTAMP"),
         ("takeover_by", "TEXT"),
         ("takeover_reason", "TEXT"),
-        ("conversation_version", "INTEGER DEFAULT 1")
+        ("conversation_version", "INTEGER DEFAULT 1"),
+        ("ai_resumed_at", "TIMESTAMP")
     ]
     for col_name, col_type in conv_takeover_cols:
         try:
@@ -1575,6 +1576,7 @@ def remove_muted_number(phone: str) -> list:
                 UPDATE conversations 
                 SET human_takeover = 0, admin_takeover = 0, ai_enabled = 1,
                     takeover_at = NULL, takeover_by = NULL, takeover_reason = NULL,
+                    ai_resumed_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP 
                 WHERE sender_id LIKE ? OR sender_id = ?
             """, (f"%{target_last10}%", phone))
@@ -1583,6 +1585,7 @@ def remove_muted_number(phone: str) -> list:
                 UPDATE conversations 
                 SET human_takeover = 0, admin_takeover = 0, ai_enabled = 1,
                     takeover_at = NULL, takeover_by = NULL, takeover_reason = NULL,
+                    ai_resumed_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP 
                 WHERE sender_id = ?
             """, (phone,))
@@ -1925,6 +1928,7 @@ def enable_conversation_ai(
                         takeover_at = NULL,
                         takeover_by = NULL,
                         takeover_reason = NULL,
+                        ai_resumed_at = CURRENT_TIMESTAMP,
                         conversation_version = COALESCE(conversation_version, 1) + 1,
                         last_responded_turn_version = COALESCE(customer_turn_version, 0),
                         updated_at = CURRENT_TIMESTAMP

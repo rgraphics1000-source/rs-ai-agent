@@ -5,6 +5,7 @@ import time
 import requests
 import asyncio
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 
@@ -22,7 +23,7 @@ from app.database import (
     is_webhook_event_processed, mark_webhook_event_processed,
     claim_media_delivery, update_media_delivery_status,
     record_outbound_ai_message, is_outbound_ai_message, claim_webhook_event,
-    set_conversation_order_quantity
+    set_conversation_order_quantity, is_muted_number
 )
 from app.channels.omnichat import record_conversation_message, get_conversation_history
 from app.channels.debouncer import message_debouncer, PendingBatch
@@ -872,6 +873,167 @@ def send_fb_private_reply_to_comment(comment_id: str, message: str, page_token: 
         print(f"[Facebook Private Reply Exception]: {e}")
         return False
 
+
+def detect_facebook_human_admin_reply_via_graph(
+    sender_id: str,
+    page_id: str,
+    page_token: str,
+    workspace_id: int = 1,
+    history: list = None
+) -> dict:
+    """
+    Fallback & Real-time Admin Reply Detector via Meta Graph API:
+    Even when Meta does not deliver `message_echoes` webhooks, fetches the latest messages
+    in this customer's Page conversation thread and checks if ANY Page-sent message was
+    written by a Human Admin (not in `outbound_ai_messages` and not in local AI `messages`).
+    If detected, immediately activates permanent Admin Takeover and logs the admin reply.
+    """
+    if not sender_id or not page_id or not page_token or str(page_token).startswith("EAA_TEST"):
+        return {"detected": False, "reason": "missing_credentials"}
+
+    clean_token = str(page_token).strip().strip('"').strip("'")
+    if clean_token.lower().startswith("bearer "):
+        clean_token = clean_token[7:].strip()
+
+    graph_version = getattr(settings, "META_GRAPH_VERSION", "v19.0") or "v19.0"
+    url = f"https://graph.facebook.com/{graph_version}/{page_id}/conversations"
+    params = {
+        "user_id": str(sender_id).strip(),
+        "fields": "id,messages.limit(10){id,from,message,created_time}",
+        "access_token": clean_token,
+    }
+    try:
+        r = requests.get(url, params=params, timeout=4.0)
+        if r.status_code != 200:
+            return {"detected": False, "http_status": r.status_code, "error": r.text[:250]}
+        data = r.json()
+        convs = data.get("data", [])
+        if not convs:
+            return {"detected": False, "threads": 0}
+        graph_msgs = (convs[0].get("messages") or {}).get("data", [])
+    except Exception as ge:
+        return {"detected": False, "error": str(ge)}
+
+    if not graph_msgs:
+        return {"detected": False, "messages_count": 0}
+
+    # Build normalized set of recent AI bot replies from SQLite + ai_resumed_at boundary
+    ai_texts = set()
+    ai_media_timestamps = []
+    resumed_dt = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        crow = cur.execute(
+            "SELECT id, ai_resumed_at FROM conversations WHERE sender_id = ? AND (workspace_id = ? OR workspace_id IS NULL) ORDER BY id DESC LIMIT 1",
+            (str(sender_id), int(workspace_id or 1))
+        ).fetchone()
+        if crow:
+            if crow["ai_resumed_at"]:
+                try:
+                    resumed_dt = datetime.fromisoformat(str(crow["ai_resumed_at"]).replace(" ", "T")).replace(tzinfo=timezone.utc)
+                except Exception:
+                    resumed_dt = None
+            mrows = cur.execute(
+                "SELECT sender_type, sender_role, content, media_url, created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 40",
+                (crow["id"],)
+            ).fetchall()
+            for mr in mrows:
+                st = str(mr["sender_type"] or "").lower()
+                sr = str(mr["sender_role"] or "").lower()
+                if st == "bot" or sr in ("ai", "bot"):
+                    txt_norm = " ".join(str(mr["content"] or "").split()).lower()
+                    if txt_norm:
+                        ai_texts.add(txt_norm)
+                        if len(txt_norm) >= 24:
+                            ai_texts.add(txt_norm[:45])
+                    if mr["media_url"] and mr["created_at"]:
+                        try:
+                            mdt = datetime.fromisoformat(str(mr["created_at"]).replace(" ", "T")).replace(tzinfo=timezone.utc)
+                            ai_media_timestamps.append(mdt)
+                        except Exception:
+                            pass
+        conn.close()
+    except Exception:
+        pass
+
+    if history:
+        for h in history:
+            role = str(h.get("sender_role") or h.get("sender") or h.get("sender_type") or "").lower()
+            if role in ("bot", "ai", "assistant"):
+                ht = " ".join(str(h.get("content") or h.get("text") or "").split()).lower()
+                if ht:
+                    ai_texts.add(ht)
+                    if len(ht) >= 24:
+                        ai_texts.add(ht[:45])
+
+    now_utc = datetime.now(timezone.utc)
+    for gm in graph_msgs:
+        g_from_id = str((gm.get("from") or {}).get("id") or "").strip()
+        if g_from_id != str(page_id).strip():
+            continue
+
+        g_mid = str(gm.get("id") or "").strip()
+        g_text = str(gm.get("message") or "").strip()
+        g_time_str = str(gm.get("created_time") or "").strip()
+
+        g_dt = None
+        if g_time_str:
+            try:
+                norm_iso = g_time_str.replace("Z", "+0000")
+                if len(norm_iso) >= 5 and (norm_iso[-5] in ("+", "-") and ":" not in norm_iso[-5:]):
+                    norm_iso = norm_iso[:-2] + ":" + norm_iso[-2:]
+                g_dt = datetime.fromisoformat(norm_iso).astimezone(timezone.utc)
+            except Exception:
+                g_dt = None
+
+        if g_dt:
+            # Ignore messages older than 12 hours or older than last explicit admin unblock
+            if (now_utc - g_dt).total_seconds() > 43200:
+                continue
+            if resumed_dt and g_dt <= resumed_dt:
+                continue
+
+        if g_mid and is_outbound_ai_message("facebook", g_mid):
+            continue
+
+        g_text_norm = " ".join(g_text.split()).lower()
+        if g_text_norm:
+            if g_text_norm in ai_texts or (len(g_text_norm) >= 24 and g_text_norm[:45] in ai_texts):
+                continue
+        else:
+            # Attachment-only Page message: check if AI sent media near the same second
+            if g_dt and any(abs((g_dt - adt).total_seconds()) <= 180 for adt in ai_media_timestamps):
+                continue
+            # Also skip empty attachment-only message if no text and media match ambiguous after restart
+            if not g_text:
+                continue
+
+        # Confirmed Human Admin Reply via Graph API!
+        from app.database import set_admin_takeover, add_muted_number
+        new_v = set_admin_takeover(
+            sender_id=str(sender_id),
+            workspace_id=workspace_id,
+            takeover_by="page_admin_graph",
+            takeover_reason="human_admin_message"
+        )
+        add_muted_number(str(sender_id))
+        record_conversation_message(
+            "facebook", str(sender_id), "Customer", "admin", g_text or "[Admin Message]",
+            page_id=page_id, workspace_id=workspace_id, external_message_id=g_mid,
+            direction="OUTBOUND", sender_role="ADMIN"
+        )
+        try:
+            from app.cloud_persistence import sync_workspace_training_to_cloud
+            sync_workspace_training_to_cloud(int(workspace_id or 1))
+        except Exception:
+            pass
+        print(f"[ADMIN_TAKEOVER_GRAPH] workspace_id={workspace_id} sender_id={sender_id} mid={g_mid} new_v={new_v} msg='{g_text[:40]}' — AI permanently blocked!")
+        return {"detected": True, "admin_message": g_text, "message_id": g_mid, "new_version": new_v}
+
+    return {"detected": False, "checked_messages": len(graph_msgs)}
+
+
 async def process_facebook_batch(batch: PendingBatch):
     """
     Executes exactly ONE AI generation turn and delivers ONE response for a finalized Facebook Messenger message batch.
@@ -907,14 +1069,20 @@ async def process_facebook_batch(batch: PendingBatch):
         print(f"[AI_BLOCKED] reason=admin_takeover workspace_id={workspace_id} sender_id={sender_id}")
         return
 
+    # Live Graph API Check: Catch human admin replies made in Page Inbox / Meta Business Suite even if Meta withheld webhook echo
+    history = get_conversation_history("facebook", sender_id, limit=50, page_id=page_id, workspace_id=workspace_id)
+    graph_admin_check = detect_facebook_human_admin_reply_via_graph(
+        sender_id=sender_id, page_id=page_id, page_token=page_token, workspace_id=workspace_id, history=history
+    )
+    if graph_admin_check.get("detected"):
+        print(f"[AI_BLOCKED] reason=page_admin_graph_detected workspace_id={workspace_id} sender_id={sender_id}")
+        return
+
     # Save order quantity permanently to conversation record if customer mentions quantity
     if combined_text:
         extracted_qty = extract_order_quantity_number(combined_text)
         if extracted_qty and extracted_qty >= 1:
             set_conversation_order_quantity(sender_id, extracted_qty, workspace_id=workspace_id)
-
-    # Fetch conversation history scoped strictly to this Workspace (increased to 50 turns so media batches don't evict context)
-    history = get_conversation_history("facebook", sender_id, limit=50, page_id=page_id, workspace_id=workspace_id)
 
     # Process with Gemini AI Brain with Workspace-isolated context & full image list
     ai_result = await process_customer_message(
@@ -933,10 +1101,17 @@ async def process_facebook_batch(batch: PendingBatch):
         page_id=page_id
     )
 
-    # Pre-Send Safety Guard: Double-check takeover state & version before delivering to user
+    # Pre-Send Safety Guard: Double-check takeover state, version, AND live Graph API right before sending
     state = get_conversation_state(sender_id=sender_id, workspace_id=workspace_id)
     if state.get("admin_takeover") or not state.get("ai_enabled") or state.get("human_takeover", 0) == 1 or state.get("conversation_version", 1) != batch.initial_version:
         print(f"[Facebook Pre-Send Guard]: Blocked AI message to {sender_id} due to human takeover or stale version. Discarding response.")
+        return
+
+    mid_turn_admin = detect_facebook_human_admin_reply_via_graph(
+        sender_id=sender_id, page_id=page_id, page_token=page_token, workspace_id=workspace_id, history=history
+    )
+    if mid_turn_admin.get("detected"):
+        print(f"[Facebook Pre-Send Graph Guard]: Admin replied mid-turn for {sender_id}. Discarding AI response.")
         return
 
     reply_text = ai_result.get("reply_text", "")
@@ -1154,9 +1329,15 @@ async def handle_facebook_webhook_event(data: dict):
         for entry in entries:
             entry_id = str(entry.get("id", "")).strip()
 
-            # 1. Handle Messenger Messages
-            if "messaging" in entry:
-                for event in entry["messaging"]:
+            # 1. Handle Messenger Messages & Handover Standby Events
+            messaging_events = []
+            if "messaging" in entry and isinstance(entry["messaging"], list):
+                messaging_events.extend(entry["messaging"])
+            if "standby" in entry and isinstance(entry["standby"], list):
+                messaging_events.extend(entry["standby"])
+
+            if messaging_events:
+                for event in messaging_events:
                     sender_id = str(event.get("sender", {}).get("id", "")).strip()
                     recipient_id = str(event.get("recipient", {}).get("id", "")).strip()
                     
