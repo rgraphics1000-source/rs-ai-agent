@@ -2784,13 +2784,23 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
         return unseen_images[:req_count]
     return unseen_images
 
-def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id: int = 1) -> dict:
+def detect_saved_media_to_send(
+    user_msg: str,
+    bot_reply: str = "",
+    workspace_id: int = 1,
+    matched_images: list = None,
+    has_customer_image: bool = False
+) -> dict:
     """Detects if customer requested a demo video or triggered an admin-uploaded voice note / media."""
     msg = (user_msg or "").strip().lower()
     b_low = (bot_reply or "").strip().lower()
     from app.cloud_persistence import ensure_media_file_restored
 
     res = {"video_url": "", "voice_url": ""}
+
+    # Ignore synthetic internal image prompt placeholder if accidentally passed
+    if msg.startswith("আমি এই ছবিটি পাঠিয়েছি") or msg.startswith("কাস্টমার একসাথে"):
+        msg = ""
 
     # 1. Video matching (both hardcoded guide videos & admin-uploaded trigger videos)
     is_asking_correction_video = any(k in msg for k in [
@@ -2836,24 +2846,53 @@ def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id:
     if res["video_url"]:
         ensure_media_file_restored(res["video_url"])
 
-    # 2. Admin-Trained Voice Note matching (enabled strictly for explicitly uploaded/trained voice notes)
+    # 2. Admin-Trained Voice Note matching (strict, non-stopword matching — never hijack custom product photos!)
+    VOICE_STOPWORDS = {
+        "এবং", "হবে", "হয়", "হয়", "হলো", "হল", "কেমন", "করে", "করা", "কী", "কি", "কোন", "কোনো", "এর", "বা",
+        "থেকে", "জন্য", "দিয়ে", "দিয়ে", "সাথে", "নিয়ে", "নিয়ে", "বিস্তারিত", "জানান", "দেখে", "পাঠিয়েছি", "পাঠিয়েছি",
+        "আমাদের", "আপনার", "আছে", "পিস", "নম্বর", "প্রোডাক্ট", "প্রডাক্ট", "পণ্য", "ছবি", "ভয়েস", "ভয়েস", "বার্তা",
+        "সংক্রান্ত", "মান", "বিবরণ", "অফার", "স্পেশাল", "বাল্ক", "অর্ডার", "প্যাকেজ", "কার্ড", "ফিতা", "কভার",
+        "জাপানি", "প্রিমিয়াম", "প্রিমিয়াম", "ডিজিটাল", "সাবলিমেশন", "পিভিসি", "৮০-৯০", "১০০+", "কালার", "প্রিন্ট",
+        "বৈশিষ্ট্য", "আইডি", "এটা", "ওটা", "সব", "মোট", "দাও", "দিন", "দেন", "দেখুন", "ভালো", "ভাল"
+    }
     voice_items = (get_saved_media("voice", workspace_id=workspace_id) or []) + (get_saved_media("audio", workspace_id=workspace_id) or [])
-    if voice_items:
-        is_asking_voice = any(k in msg for k in ["ভয়েস", "ভয়েস", "অডিও", "voice", "audio", "কোয়ালিটি", "কোয়ালিটি", "quality"])
+    if voice_items and (msg or (matched_images and len(matched_images) >= 2)):
+        is_asking_quality = any(k in msg for k in ["কোয়ালিটি", "কোয়ালিটি", "মান কেমন", "বৈশিষ্ট্য", "quality"])
+        is_other_product_turn = has_customer_image or any(k in msg for k in ["ব্যাজ", "পকেট", "badge", "ক্রেস্ট", "crest", "মগ", "mug", "চাবির রিং", "keyring"])
+        pkg_imgs_sent_count = len([u for u in (matched_images or []) if "package" in str(u).lower() or "wa000" in str(u).lower() or "wa005" in str(u).lower()])
+
         for vc in voice_items:
             v_url = str(vc.get("file_url") or "").strip()
             if not v_url:
                 continue
+            v_url_low = v_url.lower()
             v_title = str(vc.get("title") or "").lower()
             v_desc = str(vc.get("description") or "").lower()
             combined = f"{v_title} {v_desc}"
-            kw_tokens = [t.strip() for t in re.split(r'[\s,|।:()\-]+', combined) if len(t.strip()) >= 2]
+
+            # Guard built-in legacy voice files strictly to their exact purpose!
+            if "ptt-20260119-wa0105" in v_url_low:
+                if (pkg_imgs_sent_count >= 2 and not is_other_product_turn) or any(k in msg for k in ["প্যাকেজ অফার ভয়েস", "প্যাকেজের ভয়েস"]):
+                    ensure_media_file_restored(v_url)
+                    res["voice_url"] = v_url
+                    break
+                continue
+
+            if "id_card_and_fita_quality" in v_url_low or "id_card_features_voice_note" in v_url_low:
+                if is_asking_quality and not is_other_product_turn:
+                    ensure_media_file_restored(v_url)
+                    res["voice_url"] = v_url
+                    break
+                continue
+
+            # Custom admin-uploaded voice notes: match clean trigger phrases/keywords (never stopwords)
+            raw_tokens = [t.strip() for t in re.split(r'[\s,|।:()\-]+', combined) if len(t.strip()) >= 3]
+            kw_tokens = [t for t in raw_tokens if t not in VOICE_STOPWORDS]
             trigger_hit = (
                 ("welcome" in combined and any(w in msg for w in ["hi", "hello", "সালাম", "আসসালামু", "হ্যালো"])) or
                 ("payment_guide" in combined and any(w in msg for w in ["বিকাশ", "নগদ", "পেমেন্ট", "টাকা", "payment", "bkash", "nagad"])) or
                 ("order_closing" in combined and any(w in msg for w in ["অর্ডার কনফার্ম", "কনফার্ম", "ঠিকানা দিলাম"])) or
-                (any(kt in msg for kt in kw_tokens if len(kt) >= 3)) or
-                (is_asking_voice and (v_title in msg or any(kt in b_low for kt in kw_tokens if len(kt) >= 3)))
+                (bool(kw_tokens) and any(kt in msg for kt in kw_tokens))
             )
             if trigger_hit:
                 ensure_media_file_restored(v_url)
@@ -2993,41 +3032,46 @@ async def process_customer_message(
             "response_source": "admin_takeover_silence"
         }
 
-    # 1. HIGHEST-PRIORITY: Deterministic Google Form Creation Workflow (Only for AI-Enabled customers)
-    try:
-        workflow_res = resolve_google_form_workflow(
-            user_message=message_text,
-            conversation_history=conversation_history,
-            customer_phone=sender_id,
-            customer_name=customer_name,
-            workspace_id=ws_id
-        )
-        if workflow_res and workflow_res.get("reply"):
-            return {
-                "reply_text": workflow_res["reply"],
-                "voice_url": workflow_res.get("voice_url", ""),
-                "video_url": workflow_res.get("video_url", ""),
-                "order_created": None,
-                "matched_images": [],
-                "response_source": "deterministic_google_form",
-                "google_form_workflow": workflow_res
-            }
-    except Exception as e:
-        print(f"[Google Form Workflow Early Resolution Error]: {e}")
+    raw_user_message = (message_text or "").strip()
+    has_incoming_customer_image = bool(image_bytes or image_list)
 
-    # 2. Priority ID Card Inquiry, MOQ Check, and Phased Sample Delivery Workflow
-    try:
-        id_flow_res = evaluate_id_card_workflow(
-            message_text=message_text,
-            conversation_history=conversation_history,
-            customer_name=customer_name,
-            workspace_id=ws_id,
-            sender_id=sender_id
-        )
-        if id_flow_res:
-            return id_flow_res
-    except Exception as e:
-        print(f"[ID Card Workflow Early Resolution Warning]: {e}")
+    # 1. HIGHEST-PRIORITY: Deterministic Google Form Creation Workflow (Skip during unrelated photo analysis)
+    if not has_incoming_customer_image or any(k in raw_user_message.lower() for k in ["ফর্ম", "ফরম", "form"]):
+        try:
+            workflow_res = resolve_google_form_workflow(
+                user_message=message_text,
+                conversation_history=conversation_history,
+                customer_phone=sender_id,
+                customer_name=customer_name,
+                workspace_id=ws_id
+            )
+            if workflow_res and workflow_res.get("reply"):
+                return {
+                    "reply_text": workflow_res["reply"],
+                    "voice_url": workflow_res.get("voice_url", ""),
+                    "video_url": workflow_res.get("video_url", ""),
+                    "order_created": None,
+                    "matched_images": [],
+                    "response_source": "deterministic_google_form",
+                    "google_form_workflow": workflow_res
+                }
+        except Exception as e:
+            print(f"[Google Form Workflow Early Resolution Error]: {e}")
+
+    # 2. Priority ID Card Inquiry, MOQ Check, and Phased Sample Delivery Workflow (ONLY on text/voice turns, NEVER hijack customer product photos!)
+    if not has_incoming_customer_image:
+        try:
+            id_flow_res = evaluate_id_card_workflow(
+                message_text=message_text,
+                conversation_history=conversation_history,
+                customer_name=customer_name,
+                workspace_id=ws_id,
+                sender_id=sender_id
+            )
+            if id_flow_res:
+                return id_flow_res
+        except Exception as e:
+            print(f"[ID Card Workflow Early Resolution Warning]: {e}")
 
     # Check if API key is provided
     if not api_key:
@@ -3071,6 +3115,13 @@ async def process_customer_message(
             contents.append(history_text)
 
         # Add image attachments (supports single image or multiple batch package images)
+        if has_incoming_customer_image:
+            contents.append(
+                "🚨 [VISION PRODUCT ACCURACY RULE]: কাস্টমার নিচের ছবিটি পাঠিয়েছেন। আগে ভালোভাবে ছবিটি দেখুন—এটি কি পকেট ব্যাজ (গোল/স্কুল-কলেজ ব্যাজ), ক্রেস্ট, চাবির রিং, মগ, লোগো, নাকি আইডি কার্ড/ফিতা/কভার? "
+                "ছবিতে পকেট ব্যাজ, লোগো, ক্রেস্ট বা অন্য কোনো প্রোডাক্ট থাকলে ভুলেও সেটিকে 'আইডি কার্ড / প্যাকেজ ০৭ / মেটাল ফ্রেম কভার / ফিতা' বলবেন না! "
+                "আপনার ট্রেনিং রুলস ও প্রোডাক্ট ক্যাটালগে ওই পণ্যের দাম/তথ্য থাকলে ঠিক সেটি বলুন, না থাকলে সৎভাবে ছবিটির সঠিক পণ্য চিনে কত পিস প্রয়োজন বা কী লাগবে তা নম্রভাবে জিজ্ঞাসা করুন।"
+            )
+
         if image_list and len(image_list) > 0:
             for img_item in image_list:
                 i_bytes = img_item.get("bytes") or img_item.get("image_bytes")
@@ -3078,11 +3129,11 @@ async def process_customer_message(
                 if i_bytes:
                     contents.append(types.Part.from_bytes(data=i_bytes, mime_type=i_mime))
             if not message_text:
-                message_text = f"কাস্টমার একসাথে {len(image_list)}টি ছবি পাঠিয়েছেন। ছবিগুলোর প্রতিটি মনোযোগ দিয়ে দেখে প্রতিটি আলাদা প্যাকেজ/প্রডাক্ট শনাক্ত করে বিস্তারিত জানান।"
+                message_text = f"কাস্টমার একসাথে {len(image_list)}টি ছবি পাঠিয়েছেন। ছবিগুলোর প্রতিটি আসল পণ্য নির্ভুলভাবে শনাক্ত করে উত্তর দিন।"
         elif image_bytes:
             contents.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime))
             if not message_text:
-                message_text = "আমি এই ছবিটি পাঠিয়েছি। এই প্রডাক্ট বা ছবি দেখে বিস্তারিত জানান।"
+                message_text = "কাস্টমার এই ছবিটি পাঠিয়েছেন। ছবিতে থাকা আসল পণ্যটি নির্ভুলভাবে চিনে উত্তর দিন।"
 
         # Add audio attachment (Voice Note)
         if audio_bytes:
@@ -3108,13 +3159,20 @@ async def process_customer_message(
         if message_text:
             contents.append(f"কাস্টমারের বার্তা ({customer_name}): {message_text}")
 
-        # Prioritize high-quota, ultra-fast sub-second working models (gemini-3.5-flash-lite responds in <1s)
-        candidate_models = [
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite"
-        ]
+        # Use sharper Vision model first whenever customer attaches an image
+        if has_incoming_customer_image:
+            candidate_models = [
+                "gemini-2.5-flash",
+                "gemini-3.6-flash",
+                "gemini-2.5-flash-lite"
+            ]
+        else:
+            candidate_models = [
+                "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
+            ]
 
         # --- ADVANCED REAL-TIME CONTEXT & MEMORY TRACKING ---
         clean_history = [
@@ -3153,22 +3211,25 @@ async def process_customer_message(
                 f"     - ভুলেও কখনোই 'যেহেতু আপনি ৮০ পিস অর্ডার করছেন' বা 'আপনার ৭০ পিসের জন্য' এমন কথা বলবে না! কাস্টমারের পরিমাণ সর্বদা অপরিবর্তিত {known_qty_in_history} পিস থাকবে।\n"
             )
         
-        realtime_memory_guard += (
-            "🚨🚨🚨 প্যাকেজ ০৭ এর সর্বনিম্ন ফ্লোর রেট (৮২ টাকা) রক্ষার কঠোর নিয়ম (STRICT 82 TK FLOOR DIRECTIVE): 🚨🚨🚨\n"
-            "• প্রিমিয়াম ৭ নম্বর প্যাকেজের মেটাল ফ্রেম কভার ও জাপানি UV প্রিন্ট কার্ডসহ ১০০+ অর্ডারে রেগুলার পাইকারি রেট ৯১ টাকা।\n"
-            "• সর্বোচ্চ ছাড়ের পরও এই প্যাকেজের সর্বশেষ সর্বনিম্ন মূল্য হলো ৮২ টাকা (82 Tk)।\n"
-            "• কোনো অবস্থাতেই ৮২ টাকার নিচে (যেমন: ৮০ টাকা, ৭৮ টাকা, ৭৫ টাকা, ৭০ টাকা) বিক্রিতে সম্মতি দেওয়া বা রাজি হওয়া সম্পূর্ণ নিষিদ্ধ!\n"
-            "• কাস্টমার ৮০ টাকা বা ৭০ টাকা অফার দিলে সরাসরি বিনীতভাবে বলবে যে মেটাল কভারসহ প্রিমিয়াম প্যাকেজটি ১০০ পিসের ক্ষেত্রে অনেক কমিয়ে সর্বনিম্ন ৮২ টাকা পর্যন্ত রাখা সম্ভব, এর নিচে (৮০ বা ৭০ টাকায়) কোনোভাবেই রাখা সম্ভব নয়।\n"
-            "• ভুলেও '৮০ টাকা করেই চূড়ান্ত করে দিলাম' বলবে না! একবার সর্বনিম্ন ৮২ টাকা বললে নিজের কথার বিপরীত কোনো কথা বলবে না।\n"
-        )
+        is_non_pkg_image_turn = has_incoming_customer_image and not any(k in raw_user_message.lower() for k in ["প্যাকেজ", "package", "৭ নম্বর", "মেটাল ফ্রেম"])
+
+        if not is_non_pkg_image_turn:
+            realtime_memory_guard += (
+                "🚨🚨🚨 প্যাকেজ ০৭ এর সর্বনিম্ন ফ্লোর রেট (৮২ টাকা) রক্ষার কঠোর নিয়ম (STRICT 82 TK FLOOR DIRECTIVE): 🚨🚨🚨\n"
+                "• প্রিমিয়াম ৭ নম্বর প্যাকেজের মেটাল ফ্রেম কভার ও জাপানি UV প্রিন্ট কার্ডসহ ১০০+ অর্ডারে রেগুলার পাইকারি রেট ৯১ টাকা।\n"
+                "• সর্বোচ্চ ছাড়ের পরও এই প্যাকেজের সর্বশেষ সর্বনিম্ন মূল্য হলো ৮২ টাকা (82 Tk)।\n"
+                "• কোনো অবস্থাতেই ৮২ টাকার নিচে (যেমন: ৮০ টাকা, ৭৮ টাকা, ৭৫ টাকা, ৭০ টাকা) বিক্রিতে সম্মতি দেওয়া বা রাজি হওয়া সম্পূর্ণ নিষিদ্ধ!\n"
+                "• কাস্টমার ৮০ টাকা বা ৭০ টাকা অফার দিলে সরাসরি বিনীতভাবে বলবে যে মেটাল কভারসহ প্রিমিয়াম প্যাকেজটি ১০০ পিসের ক্ষেত্রে অনেক কমিয়ে সর্বনিম্ন ৮২ টাকা পর্যন্ত রাখা সম্ভব, এর নিচে (৮০ বা ৭০ টাকায়) কোনোভাবেই রাখা সম্ভব নয়।\n"
+                "• ভুলেও '৮০ টাকা করেই চূড়ান্ত করে দিলাম' বলবে না! একবার সর্বনিম্ন ৮২ টাকা বললে নিজের কথার বিপরীত কোনো কথা বলবে না।\n"
+            )
         
-        if samples_already_sent_in_history:
+        if samples_already_sent_in_history and not is_non_pkg_image_turn:
             realtime_memory_guard += (
                 "• স্যাম্পল/প্যাকেজ স্ট্যাটাস (MEDIA SENT): কাস্টমারকে ইতোমধ্যে স্যাম্পল বা প্যাকেজের ছবি পাঠানো হয়েছে।\n"
                 "  ⚠️ কঠোর নিষেধ: ভুলেও আর 'আমি কি স্যাম্পল পাঠাবো?' বা একই স্যাম্পল পাঠানোর অনুমতি চাইবে না! পূর্বের পাঠানো স্যাম্পলের মতামত জানতে চাও বা ডিজাইন/অর্ডারে এগিয়ে যাও।\n"
             )
 
-        if chosen_pkg:
+        if chosen_pkg and not is_non_pkg_image_turn:
             realtime_memory_guard += (
                 f"• পছন্দের প্যাকেজ (CHOSEN PACKAGE): প্যাকেজ ০{chosen_pkg}।\n"
                 f"  ⚠️🚨 চূড়ান্ত কঠোর নির্দেশ: কাস্টমার ইতোমধ্যে প্যাকেজ ০{chosen_pkg} পছন্দ করেছেন। ভুলেও আর 'আপনার জন্য কোন প্যাকেজটি চূড়ান্ত করব বলুন স্যার?', 'কোন প্যাকেজ পছন্দ হয়েছে?' ইত্যাদি প্রশ্ন করবে না! সরাসরি কাস্টমারের পছন্দের প্যাকেজ ০{chosen_pkg}-কে ধন্যবাদ জানিয়ে অর্ডারটি কনফার্ম করতে প্রতিষ্ঠানের নাম, পূর্ণাঙ্গ ঠিকানা ও মোবাইল নম্বর চাও।\n"
@@ -3354,9 +3415,9 @@ async def process_customer_message(
                 if u_clean and u_clean not in matched_images:
                     matched_images.append(u_clean)
 
-            # Detect sample photos to send
+            # Detect sample photos to send (using customer's real text so synthetic vision prompt never triggers package spam)
             sample_batch = detect_sample_photos_to_send(
-                user_msg=message_text,
+                user_msg=raw_user_message,
                 conversation_history=conversation_history,
                 bot_reply=clean_reply,
                 workspace_id=ws_id
@@ -3365,7 +3426,7 @@ async def process_customer_message(
                 matched_images = sample_batch
 
             # CRITICAL GUARANTEE: If customer consented, never leave matched_images empty!
-            if not matched_images and customer_has_consented:
+            if not matched_images and customer_has_consented and not has_incoming_customer_image:
                 msg_l = (message_text or "").lower()
                 if any(k in msg_l for k in ["কার্ড", "ফিতা", "কভার"]) and not any(k in msg_l for k in ["প্যাকেজ", "পেকেজ"]):
                     comp_imgs = []
@@ -3382,11 +3443,11 @@ async def process_customer_message(
             matched_images = []
             clean_reply = re.sub(r'নিচে\s+(আমাদের\s+)?([^\n।!?]*?)(ছবিগুলো|ছবি|প্যাকেজগুলো|প্যাকেজের ছবি|প্যাকেজগুলোর ছবি)(\s+ও\s+বিস্তারিত)?[^\n।!?]*(দেওয়া|দেয়া|দেওয়া|পাঠানো)\s+(হলো|হল)[।,\.\s!]*', '', clean_reply, flags=re.IGNORECASE)
             clean_reply = re.sub(r'জি\s+(স্যার|ম্যাম)?[,\s]*অবশ্যই[।!\s]*(আমাদের\s+)?.*?(দেওয়া|দেয়া|দেওয়া|পাঠানো)\s+(হলো|হল)[।,\.\s!]*', '', clean_reply, flags=re.IGNORECASE)
-            clean_reply = re.sub(r'(ছবি|স্যাম্পল)\s+(পাঠিয়ে|পাঠিয়ে)\s+দিচ্ছি[।,\.\s!]*', '', clean_reply, flags=re.IGNORECASE)
+            clean_reply = re.sub(r'(?:^|[।\s])(ছবি|স্যাম্পল)\s+(পাঠিয়ে|পাঠিয়ে)\s+দিচ্ছি[।,\.\s!]*', ' ', clean_reply, flags=re.IGNORECASE)
             clean_reply = re.sub(r'নিচে\s+এর\s+ছবি\s+দেওয়া\s+হলো[।,\.\s]*', '', clean_reply, flags=re.IGNORECASE)
             clean_reply = re.sub(r'নিচে\s+ছবি\s+দেওয়া\s+হলো[।,\.\s]*', '', clean_reply, flags=re.IGNORECASE)
-            clean_reply = re.sub(r'(জি\s+)?(স্যার|ম্যাম)?[,\s]*(অবশ্যই\s+)?দিচ্ছি[।,\.\s]*', '', clean_reply, flags=re.IGNORECASE)
-            clean_reply = clean_reply.strip()
+            clean_reply = re.sub(r'^\s*(জি\s+)?(স্যার|ম্যাম)?[,\s]*(অবশ্যই\s+)?দিচ্ছি[।,\.\s!]*$', '', clean_reply, flags=re.IGNORECASE)
+            clean_reply = re.sub(r' {2,}', ' ', clean_reply).strip()
 
         clean_reply = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', clean_reply)
         clean_reply = re.sub(r'\[Image[s]?:\s*[^\]]+\]', '', clean_reply, flags=re.IGNORECASE)
@@ -3459,8 +3520,14 @@ async def process_customer_message(
             else:
                 clean_reply = f"জি {honorific}, আমাদের প্রডাক্ট ও সার্ভিস সম্পর্কে কোনো তথ্য প্রয়োজন হলে জানাবেন প্লিজ।"
 
-        # Detect demo videos and admin-uploaded voice clips
-        media_found = detect_saved_media_to_send(user_msg=message_text, bot_reply=clean_reply, workspace_id=ws_id)
+        # Detect demo videos and admin-uploaded voice clips (strictly using raw_user_message so image turns don't trigger unrelated voices)
+        media_found = detect_saved_media_to_send(
+            user_msg=raw_user_message,
+            bot_reply=clean_reply,
+            workspace_id=ws_id,
+            matched_images=matched_images,
+            has_customer_image=has_incoming_customer_image
+        )
         matched_video_url = media_found.get("video_url", "")
         matched_voice_url = media_found.get("voice_url", "")
 
