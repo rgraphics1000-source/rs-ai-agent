@@ -132,6 +132,39 @@ def build_system_instruction(customer_name: str = "", workspace_id: int = 1, pag
         for f in faqs:
             faq_text += f"• প্রশ্ন: {f['question']}\n  উত্তর: {f['answer']}\n"
 
+    # Load Admin-Uploaded Saved Media (Product Images, Voice Notes, Videos)
+    media_context_text = ""
+    try:
+        all_saved_media = get_saved_media(workspace_id=workspace_id) or []
+        if all_saved_media:
+            media_lines = []
+            for m in all_saved_media[:30]:
+                m_type = (m.get("media_type") or "file").upper()
+                m_title = m.get("title") or ""
+                m_desc = m.get("description") or ""
+                media_lines.append(f"  • [{m_type}] {m_title}" + (f" (ট্রিগার/বিবরণ: {m_desc})" if m_desc else ""))
+            if media_lines:
+                media_context_text = (
+                    "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                    "🖼️🎙️ অ্যাডমিন আপলোডকৃত প্রোডাক্ট ছবি, ভয়েস ও ভিডিও লাইব্রেরি:\n"
+                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                    + "\n".join(media_lines) +
+                    "\n(কাস্টমার এগুলোর যেকোনো পণ্য, ছবি, স্যাম্পল বা ভয়েস চাইলে সিস্টেম স্বয়ংক্রিয়ভাবে সঠিক ফাইলটি পাঠিয়ে দেবে।)\n"
+                )
+    except Exception:
+        pass
+
+    final_training_override = ""
+    if training_text or faq_text or media_context_text:
+        final_training_override = (
+            "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🔴 চূড়ান্ত ও সর্বোচ্চ অগ্রাধিকার (FINAL ADMIN TRAINING OVERRIDE):\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "উপরের যেকোনো সাধারণ নিয়মের চেয়ে অ্যাডমিন প্রদত্ত নিচের লাইভ ট্রেনিং নির্দেশনা, FAQ এবং আপলোডকৃত প্রোডাক্ট/মিডিয়া তথ্য ১০০% বেশি অগ্রাধিকার পাবে। "
+            "কাস্টমারের প্রশ্নের সাথে নিচের ট্রেনিং বা ক্যাটালগ মিললে হুবহু সেভাবেই সঠিক উত্তর দেবে:\n"
+            f"{training_text}{faq_text}{media_context_text}"
+        )
+
     # If this is Workspace 1, use the standard RS Graphics persona with Nadim & Rashed
     if int(workspace_id or 1) == 1:
         prompt = f"""
@@ -386,6 +419,7 @@ def build_system_instruction(customer_name: str = "", workspace_id: int = 1, pag
 
 ১৯. প্রডাক্ট ক্যাটালগ ও মূল্য তালিকা:
 {catalog}
+{final_training_override}
 """
         return prompt
 
@@ -435,6 +469,7 @@ def build_system_instruction(customer_name: str = "", workspace_id: int = 1, pag
    - যে পণ্য, সেবা বা পলিসি সম্পর্কে তোমার ক্যাটালগ বা ট্রেনিংয়ে কোনো উল্লেখ নেই, সে বিষয়ে নিজে থেকে কোনো মনগড়া উত্তর দেবে না।
    - কখনোই মিথ্যা ওয়েটিং টাইম বা ভুয়া লিংক দেবে না।
    - সরাসরি বলবে: "জি {honorific}, এই বিষয়টি আমাদের টিমকে জানিয়েছি। কিছুক্ষণের মধ্যে আমাদের টিম আপনার সাথে যোগাযোগ করে সঠিক তথ্যটি জানিয়ে দেবে।"
+{final_training_override}
 """
     return prompt
 
@@ -2576,10 +2611,82 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
     if is_pure_price_or_qty_query:
         return []
 
+    has_view_verb = any(v in msg for v in [
+        "দেখান", "পাঠান", "দিন", "দেন", "দাও", "দেখতে", "দেখাও", "পাঠাও",
+        "দিবেন", "পাঠাবেন", "দেখাবেন", "ছবি", "পিক", "স্যাম্পল", "send", "show", "photo", "image", "pic"
+    ])
+    allow_dynamic_match = has_consent or bot_promising_photos or has_view_verb
+
+    if allow_dynamic_match:
+        # Dynamic Product Catalog & Admin-Uploaded Image Matching (supports NEW and OLD updated products!)
+        try:
+            from app.cloud_persistence import ensure_media_file_restored
+            conn = get_db_connection()
+            cur = conn.cursor()
+            db_prods = cur.execute(
+                "SELECT name, code, tags, category, description, image_url, gallery_images FROM products WHERE workspace_id = ? AND is_active = 1",
+                (int(workspace_id or 1),)
+            ).fetchall()
+            conn.close()
+
+            dynamic_matched_urls = []
+            generic_default_names = {"আইডি কার্ড", "id card", "ফিতা", "fita", "কভার", "cover", "প্যাকেজ", "package"}
+            for p in db_prods:
+                p_name = str(p["name"] or "").strip()
+                p_name_low = p_name.lower()
+                p_code_low = str(p["code"] or "").strip().lower()
+                p_tags_low = str(p["tags"] or "").strip().lower()
+                if not p_name_low:
+                    continue
+                if p_name_low in generic_default_names and not (has_consent or bot_promising_photos):
+                    continue
+
+                # Match by product code, tags, or product name tokens
+                name_tokens = [t for t in re.split(r'[\s,/|()\-]+', p_name_low) if len(t) >= 2]
+                tag_tokens = [t.strip() for t in re.split(r'[\s,|]+', p_tags_low) if len(t.strip()) >= 2]
+                matched_prod = (
+                    (p_name_low in msg or p_name_low in b_reply_low) or
+                    (p_code_low and len(p_code_low) >= 2 and p_code_low in msg) or
+                    any(t in msg for t in tag_tokens) or
+                    (p_name_low not in generic_default_names and any(t in msg for t in name_tokens if len(t) >= 3))
+                )
+                if matched_prod:
+                    prod_imgs = []
+                    if p["image_url"]:
+                        prod_imgs.append(str(p["image_url"]).strip())
+                    try:
+                        raw_g = json.loads(p["gallery_images"] or "[]")
+                        if isinstance(raw_g, list):
+                            for gi in raw_g:
+                                u = gi.get("url") if isinstance(gi, dict) else str(gi)
+                                if u and str(u).strip() not in prod_imgs:
+                                    prod_imgs.append(str(u).strip())
+                    except Exception:
+                        pass
+                    for u in prod_imgs:
+                        if u and not u.startswith("data:") and u not in dynamic_matched_urls:
+                            ensure_media_file_restored(u)
+                            dynamic_matched_urls.append(u)
+
+            # Also check admin-uploaded images in saved_media
+            saved_imgs = get_saved_media("image", workspace_id=workspace_id) or []
+            for simg in saved_imgs:
+                title_low = str(simg.get("title") or "").lower()
+                desc_low = str(simg.get("description") or "").lower()
+                kw_tokens = [t for t in re.split(r'[\s,|]+', f"{title_low} {desc_low}") if len(t) >= 2]
+                if any(kt in msg for kt in kw_tokens) or (title_low and title_low in msg):
+                    u = str(simg.get("file_url") or "").strip()
+                    if u and not u.startswith("data:") and u not in dynamic_matched_urls:
+                        ensure_media_file_restored(u)
+                        dynamic_matched_urls.append(u)
+
+            if dynamic_matched_urls:
+                return dynamic_matched_urls[:10]
+        except Exception as dyn_img_err:
+            print(f"[Dynamic Product Image Match Notice]: {dyn_img_err}")
+
     if not (has_consent or (bot_promising_photos and not is_pure_price_or_qty_query)):
         return []
-
-    msg = (user_msg or "").strip().lower()
 
     # Specific Package Check (Requirement 2: Return only that 1 package image)
     specific_pkg_num = detect_specific_package_number(msg)
@@ -2678,12 +2785,14 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
     return unseen_images
 
 def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id: int = 1) -> dict:
-    """Detects if customer EXPLICITLY requested a specific demo video or pre-recorded voice note within user_msg."""
+    """Detects if customer requested a demo video or triggered an admin-uploaded voice note / media."""
     msg = (user_msg or "").strip().lower()
-    
+    b_low = (bot_reply or "").strip().lower()
+    from app.cloud_persistence import ensure_media_file_restored
+
     res = {"video_url": "", "voice_url": ""}
-    
-    # 1. Video matching - ONLY if user explicitly asked for video / submission guide
+
+    # 1. Video matching (both hardcoded guide videos & admin-uploaded trigger videos)
     is_asking_correction_video = any(k in msg for k in [
         "সংশোধন করার ভিডিও", "সংশোধনের ভিডিও", "ভুল হলে কিভাবে ঠিক করব ভিডিও", "এডিটের ভিডিও", "সংশোধন কিভাবে করব"
     ])
@@ -2695,8 +2804,8 @@ def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id:
         "গুগল ফর্ম বুঝি না", "গুগল ফরম বুঝিনা", "বুঝি না কোন ডেমো", "বুঝিনা কোন ডেমো"
     ])
 
+    all_videos = get_saved_media("video", workspace_id=workspace_id) or []
     if is_asking_correction_video:
-        all_videos = get_saved_media("video", workspace_id=workspace_id)
         for v in all_videos:
             title_desc = (v.get("title", "") + " " + v.get("description", "") + " " + v.get("file_url", "")).lower()
             if "সংশোধন" in title_desc or "edit" in title_desc or "correction" in title_desc:
@@ -2707,7 +2816,6 @@ def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id:
         if not res["video_url"]:
             res["video_url"] = "/static/uploads/media/google_form_edit_correction_guide.mp4"
     elif is_asking_submission_video:
-        all_videos = get_saved_media("video", workspace_id=workspace_id)
         for v in all_videos:
             title_desc = (v.get("title", "") + " " + v.get("description", "") + " " + v.get("file_url", "")).lower()
             if ("আপলোড" in title_desc or "submission" in title_desc or "guide" in title_desc or "upload" in title_desc) and "সংশোধন" not in title_desc:
@@ -2717,10 +2825,41 @@ def detect_saved_media_to_send(user_msg: str, bot_reply: str = "", workspace_id:
             res["video_url"] = all_videos[0]["file_url"]
         if not res["video_url"]:
             res["video_url"] = "/static/uploads/media/google_form_submission_guide.mp4"
-            
-    # 2. Voice matching disabled by user instruction - pure text only
-    res["voice_url"] = ""
-            
+    else:
+        for v in all_videos:
+            t_desc = f"{v.get('title', '')} {v.get('description', '')}".lower()
+            kw_tokens = [t.strip() for t in re.split(r'[\s,|।]+', t_desc) if len(t.strip()) >= 3]
+            if any(k in msg for k in ["ভিডিও", "video", "ডেমো", "demo"]) and any(kt in msg for kt in kw_tokens):
+                res["video_url"] = v["file_url"]
+                break
+
+    if res["video_url"]:
+        ensure_media_file_restored(res["video_url"])
+
+    # 2. Admin-Trained Voice Note matching (enabled strictly for explicitly uploaded/trained voice notes)
+    voice_items = (get_saved_media("voice", workspace_id=workspace_id) or []) + (get_saved_media("audio", workspace_id=workspace_id) or [])
+    if voice_items:
+        is_asking_voice = any(k in msg for k in ["ভয়েস", "ভয়েস", "অডিও", "voice", "audio", "কোয়ালিটি", "কোয়ালিটি", "quality"])
+        for vc in voice_items:
+            v_url = str(vc.get("file_url") or "").strip()
+            if not v_url:
+                continue
+            v_title = str(vc.get("title") or "").lower()
+            v_desc = str(vc.get("description") or "").lower()
+            combined = f"{v_title} {v_desc}"
+            kw_tokens = [t.strip() for t in re.split(r'[\s,|।:()\-]+', combined) if len(t.strip()) >= 2]
+            trigger_hit = (
+                ("welcome" in combined and any(w in msg for w in ["hi", "hello", "সালাম", "আসসালামু", "হ্যালো"])) or
+                ("payment_guide" in combined and any(w in msg for w in ["বিকাশ", "নগদ", "পেমেন্ট", "টাকা", "payment", "bkash", "nagad"])) or
+                ("order_closing" in combined and any(w in msg for w in ["অর্ডার কনফার্ম", "কনফার্ম", "ঠিকানা দিলাম"])) or
+                (any(kt in msg for kt in kw_tokens if len(kt) >= 3)) or
+                (is_asking_voice and (v_title in msg or any(kt in b_low for kt in kw_tokens if len(kt) >= 3)))
+            )
+            if trigger_hit:
+                ensure_media_file_restored(v_url)
+                res["voice_url"] = v_url
+                break
+
     return res
 
 def generate_smart_fallback_reply(user_msg: str, customer_name: str = "", workspace_id: int = 1, page_id: str = "") -> str:
@@ -3300,18 +3439,18 @@ async def process_customer_message(
         clean_reply = re.sub(r'\s*\([১-৭\d]+\s*পিসের\s*ক্ষেত্রে[^\)]*\)', '', clean_reply)
         clean_reply = re.sub(r'\([১-৭\d]+\s*পিস\s*অর্ডারের\s*ক্ষেত্রে[^\)]*\)', '', clean_reply)
 
-        # EXTREME BREVITY: If sending images, keep text reply ultra-short and clean
+        # EXTREME BREVITY: If sending images, keep text reply concise unless it contains explicit trained/custom product details
         if matched_images:
-            if len(clean_reply) > 60 or any(k in clean_reply for k in ["প্যাকেজ ০১", "•", "👉", "কাস্টম কম্বো", "হিসাব:", "রেট:"]):
+            if any(k in clean_reply for k in ["প্যাকেজ ০১", "👉", "কাস্টম কম্বো"]):
                 if any(k in clean_reply for k in ["প্যাকেজ", "রেডি"]):
                     clean_reply = f"জি {honorific}, নিচে আমাদের আকর্ষণীয় রেডি প্যাকেজের ছবিগুলো দেওয়া হলো।"
                 else:
                     clean_reply = f"জি {honorific}, নিচে আমাদের স্যাম্পল ছবিগুলো দেওয়া হলো।"
 
-        # EXTREME BREVITY: Truncate long multi-line texts to maximum 1-2 sentences
+        # Allow up to 4 lines cleanly so trained instructions/FAQs aren't truncated prematurely
         lines = [line.strip() for line in clean_reply.splitlines() if line.strip()]
-        if len(lines) > 2 and not any(k in clean_reply for k in ["ঠিকানা:", "Google Form", "লিংক:"]):
-            clean_reply = " ".join(lines[:2])
+        if len(lines) > 4 and not any(k in clean_reply for k in ["ঠিকানা:", "Google Form", "লিংক:"]):
+            clean_reply = " ".join(lines[:4])
 
         # If clean_reply became too brief after cleaning, provide polite human greeting
         if not clean_reply or len(clean_reply) < 6:
@@ -3320,14 +3459,14 @@ async def process_customer_message(
             else:
                 clean_reply = f"জি {honorific}, আমাদের প্রডাক্ট ও সার্ভিস সম্পর্কে কোনো তথ্য প্রয়োজন হলে জানাবেন প্লিজ।"
 
-        # Detect demo videos and pre-recorded voice clips
+        # Detect demo videos and admin-uploaded voice clips
         media_found = detect_saved_media_to_send(user_msg=message_text, bot_reply=clean_reply, workspace_id=ws_id)
         matched_video_url = media_found.get("video_url", "")
         matched_voice_url = media_found.get("voice_url", "")
 
         return {
             "reply_text": clean_reply,
-            "voice_url": "",
+            "voice_url": matched_voice_url,
             "video_url": matched_video_url,
             "order_created": order_created,
             "matched_images": matched_images

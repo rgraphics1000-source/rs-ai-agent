@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request, HTTPException, Query
 from pydantic import BaseModel
 
 from app.database import get_db_connection
+from app.cloud_persistence import materialize_data_uri_to_file, sync_workspace_training_to_cloud
 from app.nikash_integration.nikash_tools import (
     get_nikash_sales_summary,
     get_nikash_customer_ledger,
@@ -208,6 +209,8 @@ async def sync_nikash_products(payload: ProductSyncRequest):
         sell_price = p.sellPrice if p.sellPrice is not None else (p.price if p.price is not None else 0.0)
         disc_price = p.discount_price if p.discount_price is not None else sell_price
         img_url = p.imageUrl or p.image_url
+        if img_url and str(img_url).startswith("data:"):
+            img_url = materialize_data_uri_to_file(img_url, subdir="", prefix="prod")
         
         # Build rich description including size, color, brand
         desc_parts = []
@@ -232,7 +235,6 @@ async def sync_nikash_products(payload: ProductSyncRequest):
                 description = excluded.description,
                 image_url = COALESCE(excluded.image_url, products.image_url),
                 workspace_id = excluded.workspace_id,
-                is_active = 1,
                 is_active = 1
         """, (
             p_name, p_code, float(sell_price), float(disc_price), int(stock_qty), p.category or "General", full_desc, img_url, ws_id
@@ -241,6 +243,7 @@ async def sync_nikash_products(payload: ProductSyncRequest):
 
     conn.commit()
     conn.close()
+    sync_workspace_training_to_cloud(ws_id)
 
     return {
         "success": True,

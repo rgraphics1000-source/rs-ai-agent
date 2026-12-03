@@ -671,6 +671,14 @@ def send_whatsapp_image_detailed(to_number: str, image_url: str, caption: str = 
         if os.path.exists(cp) and os.path.isfile(cp):
             local_file_path = cp
             break
+    if not local_file_path:
+        try:
+            from app.cloud_persistence import ensure_media_file_restored
+            restored = ensure_media_file_restored(image_url)
+            if restored and restored.exists():
+                local_file_path = str(restored)
+        except Exception:
+            pass
 
     ext = os.path.splitext(local_file_path)[1].lower() if local_file_path else ".jpg"
     mime_type = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else ("image/jpeg" if ext in [".jpg", ".jpeg"] else "image/jpeg"))
@@ -1189,8 +1197,18 @@ async def process_whatsapp_batch(batch: PendingBatch):
                 page_id=page_id, workspace_id=workspace_id, direction="OUTBOUND", sender_role="AI"
             )
 
-    # Outbound voice note disabled by user directive - text only
-    voice_url = ""
+    # Send admin-uploaded voice note if matched by training trigger
+    voice_url = ai_result.get("voice_url", "")
+    if voice_url and sender_phone:
+        v_sent = send_whatsapp_audio(
+            sender_phone, voice_url,
+            phone_id=effective_phone_id, token=effective_token, page_id=page_id, workspace_id=workspace_id
+        )
+        if v_sent:
+            record_conversation_message(
+                "whatsapp", sender_phone, customer_name, "bot", "[Voice Note]", voice_url,
+                page_id=page_id, workspace_id=workspace_id, direction="OUTBOUND", sender_role="AI"
+            )
 
 
 async def handle_whatsapp_webhook_event(data: dict):

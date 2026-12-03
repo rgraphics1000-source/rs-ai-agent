@@ -4,7 +4,7 @@ from google import genai
 from app.config import settings
 from app.database import get_setting, create_training_rule, get_db_connection
 
-def synthesize_training_text_to_rules(raw_text: str) -> list:
+def synthesize_training_text_to_rules(raw_text: str, workspace_id: int = 1) -> list:
     """
     Takes raw, unorganized, or messy Bengali business instructions from the owner
     and uses Gemini to extract cleanly structured, categorized business rules.
@@ -20,7 +20,8 @@ def synthesize_training_text_to_rules(raw_text: str) -> list:
             response_or_rule=raw_text.strip(),
             rule_type="instruction",
             category="Custom Knowledge",
-            is_active=1
+            is_active=1,
+            workspace_id=workspace_id
         )
         return [{"id": rule_id, "title": "কাস্টম বিজনেস পলিসি", "category": "Custom Knowledge", "response_or_rule": raw_text.strip()}]
 
@@ -88,7 +89,8 @@ def synthesize_training_text_to_rules(raw_text: str) -> list:
                             rule_type="instruction" if not trigger else "qa",
                             question_or_trigger=trigger,
                             category=cat,
-                            is_active=1
+                            is_active=1,
+                            workspace_id=workspace_id
                         )
                         rules_created.append({
                             "id": rid,
@@ -107,7 +109,8 @@ def synthesize_training_text_to_rules(raw_text: str) -> list:
             response_or_rule=raw_text.strip(),
             rule_type="instruction",
             category="Custom Knowledge",
-            is_active=1
+            is_active=1,
+            workspace_id=workspace_id
         )
         rules_created.append({
             "id": rid,

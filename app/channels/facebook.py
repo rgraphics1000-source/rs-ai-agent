@@ -291,6 +291,15 @@ def compute_media_fingerprint(media_url: str) -> Tuple[str, Optional[Path]]:
                     return fp, p
             except Exception:
                 pass
+    try:
+        from app.cloud_persistence import ensure_media_file_restored
+        restored = ensure_media_file_restored(media_url)
+        if restored and restored.exists() and restored.is_file():
+            content_chunk = restored.read_bytes()[:131072]
+            fp = hashlib.sha256(content_chunk).hexdigest()[:16]
+            return fp, restored
+    except Exception:
+        pass
     fp = hashlib.sha256(str(media_url).strip().encode("utf-8")).hexdigest()[:16]
     return fp, None
 
@@ -1098,8 +1107,22 @@ async def process_facebook_batch(batch: PendingBatch):
                 page_id=page_id, workspace_id=workspace_id, direction="OUTBOUND", sender_role="AI"
             )
 
-    # Outbound voice note disabled by user directive - text only
-    voice_url = ""
+    # Send admin-uploaded voice note if matched by training trigger
+    voice_url = ai_result.get("voice_url", "")
+    if voice_url and sender_id:
+        v_sent = send_fb_audio_message(
+            recipient_id=sender_id,
+            audio_url=voice_url,
+            page_token=page_token,
+            page_id=page_id,
+            workspace_id=workspace_id,
+            batch_id=batch.batch_id
+        )
+        if v_sent:
+            record_conversation_message(
+                "facebook", sender_id, customer_name, "bot", "[Voice Note]", voice_url,
+                page_id=page_id, workspace_id=workspace_id, direction="OUTBOUND", sender_role="AI"
+            )
 
 
 async def handle_facebook_webhook_event(data: dict):

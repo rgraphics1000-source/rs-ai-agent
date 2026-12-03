@@ -36,6 +36,12 @@ from app.database import (
     get_conversation_state, is_conversation_ai_active, is_muted_number,
     add_muted_number, remove_muted_number
 )
+from app.cloud_persistence import (
+    sync_workspace_training_to_cloud,
+    restore_workspace_training_from_cloud,
+    save_media_blob_to_cloud,
+    materialize_data_uri_to_file
+)
 from app.ai_agent.gemini_brain import process_customer_message
 from app.ai_agent.voice_engine import generate_bangla_voice, list_available_voices
 from app.ai_agent.order_engine import list_orders, update_order_status, create_order
@@ -163,6 +169,10 @@ def startup_event():
         init_db()
     except Exception as e:
         print(f"[DB Startup Exception]: {e}")
+    try:
+        restore_workspace_training_from_cloud(1)
+    except Exception as e:
+        print(f"[Cloud Training Restore Exception]: {e}")
     try:
         ensure_facebook_page_consistency()
     except Exception as e:
@@ -425,7 +435,7 @@ async def api_list_products(workspace_id: Optional[int] = Query(None)):
 @app.post("/api/products")
 async def api_add_product(
     name: str = Form(...),
-    code: str = Form(...),
+    code: str = Form(""),
     price: float = Form(...),
     discount_price: Optional[float] = Form(None),
     stock: int = Form(10),
@@ -433,16 +443,30 @@ async def api_add_product(
     description: str = Form(""),
     tags: Optional[str] = Form(""),
     workspace_id: int = Form(1),
+    existing_images: Optional[str] = Form("[]"),
     images: Optional[List[UploadFile]] = File(None),
     image: Optional[UploadFile] = File(None)
 ):
     all_image_urls = []
+    try:
+        parsed_ex = json.loads(existing_images) if existing_images else []
+        if isinstance(parsed_ex, list):
+            for ex in parsed_ex:
+                u = ex.get("url") if isinstance(ex, dict) else str(ex)
+                if u:
+                    u = materialize_data_uri_to_file(u, subdir="", prefix="prod")
+                    if u:
+                        all_image_urls.append(u)
+    except Exception:
+        pass
+
     files_to_process = []
     if images:
         files_to_process.extend(images)
     if image and image.filename:
         files_to_process.append(image)
 
+    settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     for file_obj in files_to_process:
         if file_obj and file_obj.filename:
             ext = Path(file_obj.filename).suffix or ".jpg"
@@ -451,55 +475,75 @@ async def api_add_product(
             contents = await file_obj.read()
             with open(save_path, "wb") as f:
                 f.write(contents)
-            all_image_urls.append(f"/static/uploads/{unique_name}")
+            rel_url = f"/static/uploads/{unique_name}"
+            save_media_blob_to_cloud(rel_url, contents)
+            all_image_urls.append(rel_url)
 
+    clean_code = (code or "").strip() or f"PROD-{uuid.uuid4().hex[:6].upper()}"
     primary_image_url = all_image_urls[0] if all_image_urls else ""
     gallery_images_json = json.dumps(all_image_urls)
 
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO products (workspace_id, name, code, price, discount_price, stock, category, description, tags, image_url, gallery_images)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (int(workspace_id or 1), name, code, price, discount_price, stock, category, description, tags, primary_image_url, gallery_images_json))
+        INSERT INTO products (workspace_id, name, code, price, discount_price, stock, category, description, tags, image_url, gallery_images, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    """, (int(workspace_id or 1), name.strip(), clean_code, price, discount_price, stock, category, description, tags, primary_image_url, gallery_images_json))
+    new_id = cursor.lastrowid
     conn.commit()
     conn.close()
-    return {"success": True, "message": "Product added successfully", "image_urls": all_image_urls}
-    return {"success": True, "message": "Product added successfully", "image_urls": all_image_urls}
+    sync_workspace_training_to_cloud(int(workspace_id or 1))
+    return {"success": True, "id": new_id, "code": clean_code, "message": "Product added successfully", "image_urls": all_image_urls}
 
 @app.post("/api/products/{product_id}/edit")
 async def api_edit_product(
     product_id: int,
     name: str = Form(...),
-    code: str = Form(...),
+    code: str = Form(""),
     price: float = Form(...),
     discount_price: Optional[float] = Form(None),
     stock: int = Form(10),
     category: str = Form("General"),
     description: str = Form(""),
     tags: Optional[str] = Form(""),
+    workspace_id: int = Form(1),
     existing_images: Optional[str] = Form("[]"),
-    images: Optional[List[UploadFile]] = File(None)
+    images: Optional[List[UploadFile]] = File(None),
+    image: Optional[UploadFile] = File(None)
 ):
+    current_images = []
     try:
-        current_images = json.loads(existing_images) if existing_images else []
+        parsed_ex = json.loads(existing_images) if existing_images else []
+        if isinstance(parsed_ex, list):
+            for ex in parsed_ex:
+                if isinstance(ex, dict) and ex.get("url"):
+                    ex["url"] = materialize_data_uri_to_file(ex["url"], subdir="", prefix="prod")
+                    current_images.append(ex)
+                elif isinstance(ex, str) and ex.strip():
+                    u = materialize_data_uri_to_file(ex.strip(), subdir="", prefix="prod")
+                    if u:
+                        current_images.append(u)
     except Exception:
         current_images = []
 
+    files_to_process = []
     if images:
-        for file_obj in images:
-            if file_obj and file_obj.filename:
-                ext = Path(file_obj.filename).suffix or ".jpg"
-                unique_name = f"prod_{uuid.uuid4().hex[:8]}{ext}"
-                save_path = settings.UPLOADS_DIR / unique_name
-                contents = await file_obj.read()
-                with open(save_path, "wb") as f:
-                    f.write(contents)
-                current_images.append({
-                    "url": f"/static/uploads/{unique_name}",
-                    "title": f"ভ্যারিয়েশন {len(current_images) + 1}",
-                    "price": price
-                })
+        files_to_process.extend(images)
+    if image and image.filename:
+        files_to_process.append(image)
+
+    settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    for file_obj in files_to_process:
+        if file_obj and file_obj.filename:
+            ext = Path(file_obj.filename).suffix or ".jpg"
+            unique_name = f"prod_{uuid.uuid4().hex[:8]}{ext}"
+            save_path = settings.UPLOADS_DIR / unique_name
+            contents = await file_obj.read()
+            with open(save_path, "wb") as f:
+                f.write(contents)
+            rel_url = f"/static/uploads/{unique_name}"
+            save_media_blob_to_cloud(rel_url, contents)
+            current_images.append(rel_url)
 
     primary_image_url = ""
     if current_images:
@@ -509,14 +553,16 @@ async def api_edit_product(
 
     conn = get_db_connection()
     cursor = conn.cursor()
+    clean_code = (code or "").strip() or f"PROD-{product_id}"
     cursor.execute("""
         UPDATE products 
         SET name = ?, code = ?, price = ?, discount_price = ?, stock = ?, category = ?, description = ?, tags = ?, image_url = ?, gallery_images = ?
         WHERE id = ?
-    """, (name, code, price, discount_price, stock, category, description, tags, primary_image_url, gallery_images_json, product_id))
+    """, (name.strip(), clean_code, price, discount_price, stock, category, description, tags, primary_image_url, gallery_images_json, product_id))
     conn.commit()
     conn.close()
-    return {"success": True, "message": "Product updated successfully"}
+    sync_workspace_training_to_cloud(int(workspace_id or 1))
+    return {"success": True, "message": "Product updated successfully", "image_urls": current_images}
 
 @app.delete("/api/products/{product_id}")
 @app.post("/api/products/{product_id}/delete")
@@ -588,11 +634,13 @@ async def api_add_faq(request: Request):
         raise HTTPException(status_code=400, detail="Question and answer required")
     
     faq_id = create_faq(question=q, answer=a, category=cat, workspace_id=ws_id)
+    sync_workspace_training_to_cloud(ws_id)
     return {"success": True, "message": "FAQ added", "id": faq_id}
 
 @app.delete("/api/faqs/{faq_id}")
 async def api_delete_faq(faq_id: int):
     delete_faq(faq_id)
+    sync_workspace_training_to_cloud(1)
     return {"success": True, "message": "FAQ deleted"}
 
 # ==========================================
@@ -617,17 +665,8 @@ async def api_synthesize_training(request: Request):
     if not raw_text:
         raise HTTPException(status_code=400, detail="Raw training text is required")
     
-    rules = synthesize_training_text_to_rules(raw_text)
-    # Save extracted rules with workspace_id
-    for r in rules:
-        create_training_rule(
-            title=r.get("title", "AI Guideline"),
-            response_or_rule=r.get("rule", ""),
-            rule_type=r.get("rule_type", "rule"),
-            question_or_trigger=r.get("trigger", ""),
-            category=r.get("category", "General"),
-            workspace_id=ws_id
-        )
+    rules = synthesize_training_text_to_rules(raw_text, workspace_id=ws_id)
+    sync_workspace_training_to_cloud(ws_id)
     return {"success": True, "count": len(rules), "rules": rules}
 
 @app.post("/api/training/rules")
@@ -643,6 +682,7 @@ async def api_create_training_rule(request: Request):
     if not title or not rule:
         raise HTTPException(status_code=400, detail="Title and Rule text are required")
     rule_id = create_training_rule(title, rule, rule_type, trigger, category, is_active, workspace_id=ws_id)
+    sync_workspace_training_to_cloud(ws_id)
     return {"success": True, "id": rule_id}
 
 @app.put("/api/training/rules/{rule_id}")
@@ -656,20 +696,23 @@ async def api_update_training_rule(rule_id: int, request: Request):
     is_active = int(data.get("is_active", 1))
     ws_id = data.get("workspace_id")
     update_training_rule(rule_id, title, rule, rule_type, trigger, category, is_active, workspace_id=ws_id)
+    sync_workspace_training_to_cloud(int(ws_id or 1))
     return {"success": True}
 
 @app.delete("/api/training/rules/{rule_id}")
 async def api_delete_training_rule(rule_id: int):
     delete_training_rule(rule_id)
+    sync_workspace_training_to_cloud(1)
     return {"success": True}
 
 @app.post("/api/training/rules/{rule_id}/toggle")
 async def api_toggle_training_rule(rule_id: int):
     toggle_training_rule(rule_id)
+    sync_workspace_training_to_cloud(1)
     return {"success": True}
 
 # ==========================================
-# 5.1.2 SAVED MEDIA LIBRARY (VOICE & VIDEOS) APIS
+# 5.1.2 SAVED MEDIA LIBRARY (IMAGES, VOICE & VIDEOS) APIS
 # ==========================================
 @app.get("/api/saved-media")
 async def api_get_saved_media(type: str = None, media_type: str = None, workspace_id: Optional[int] = Query(None)):
@@ -687,7 +730,11 @@ async def api_upload_saved_media(
     file_url: str = Form(""),
     workspace_id: int = Form(1)
 ):
-    target_url = file_url
+    norm_type = (media_type or "voice").strip().lower()
+    if norm_type == "audio":
+        norm_type = "voice"
+
+    target_url = (file_url or "").strip()
     if file and file.filename:
         media_dir = settings.UPLOADS_DIR / "media"
         media_dir.mkdir(parents=True, exist_ok=True)
@@ -697,22 +744,27 @@ async def api_upload_saved_media(
         with open(save_path, "wb") as f:
             f.write(contents)
         target_url = f"/static/uploads/media/{clean_fname}"
+        save_media_blob_to_cloud(target_url, contents)
+    elif target_url.startswith("data:"):
+        target_url = materialize_data_uri_to_file(target_url, subdir="media", prefix=norm_type)
 
     if not target_url:
         raise HTTPException(status_code=400, detail="File or file_url is required")
     
     media_id = create_saved_media(
         title=title or "Saved Media",
-        media_type=media_type,
+        media_type=norm_type,
         file_url=target_url,
         description=description,
         workspace_id=workspace_id
     )
-    return {"success": True, "id": media_id, "file_url": target_url}
+    sync_workspace_training_to_cloud(int(workspace_id or 1))
+    return {"success": True, "id": media_id, "file_url": target_url, "media_type": norm_type}
 
 @app.delete("/api/saved-media/{media_id}")
 async def api_delete_saved_media(media_id: int):
     delete_saved_media(media_id)
+    sync_workspace_training_to_cloud(1)
     return {"success": True}
 
 @app.post("/api/saved-media/send")
