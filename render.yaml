@@ -22,3 +22,5 @@ services:
         value: "105116472071659"
       - key: META_GRAPH_VERSION
         value: "v19.0"
+      - key: AUTHORIZED_LICENSE_KEY
+        value: "RSC-NIKASH-IZ9I-4203-4480-AE0L"

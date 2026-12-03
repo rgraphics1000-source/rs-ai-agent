@@ -81,7 +81,61 @@ app = FastAPI(
     description="RS Autonomous AI Sales Agent & Order Management Platform"
 )
 
-# Enable CORS
+def _extract_request_license_key(request: Request) -> str:
+    header_key = (request.headers.get("X-License-Key") or request.headers.get("x-license-key") or "").strip().upper()
+    if header_key:
+        return header_key
+    query_key = (request.query_params.get("license_key") or "").strip().upper()
+    return query_key
+
+@app.middleware("http")
+async def strict_license_isolation_middleware(request: Request, call_next):
+    """
+    Strictly locks AI Agent / Omnichat / Meta APIs to the single authorized personal license key.
+    Leaves Meta webhooks, health checks, static files, Google OAuth, and courier CORS proxy accessible.
+    """
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = (request.url.path or "").rstrip("/") or "/"
+
+    # Public / infrastructure routes that must stay open
+    if (
+        path in ("/", "/health", "/api/health", "/manifest.json", "/favicon.ico", "/api/courier/proxy")
+        or path.startswith("/static")
+        or path.startswith("/download")
+        or path.startswith("/webhook")
+        or path.startswith("/api/google")
+    ):
+        return await call_next(request)
+
+    # Protect all /api/* routes (AI Agent, Omnichat, Workspaces, Settings, Pages, Muted Contacts)
+    if path.startswith("/api/"):
+        lic = _extract_request_license_key(request)
+        if lic != settings.AUTHORIZED_LICENSE_KEY:
+            if path in ("/api/conversations", "/api/omnichat/conversations"):
+                return JSONResponse(status_code=200, content={"success": True, "conversations": [], "restricted": True})
+            if path == "/api/muted-contacts":
+                return JSONResponse(status_code=200, content={"success": True, "contacts": [], "numbers": [], "restricted": True})
+            if path == "/api/workspaces/resolve":
+                return JSONResponse(
+                    status_code=200,
+                    content={
+                        "success": False,
+                        "workspace_id": None,
+                        "is_master": False,
+                        "authorized": False,
+                        "message": "AI Agent is currently active only for the authorized personal license key."
+                    }
+                )
+            return JSONResponse(
+                status_code=403,
+                content={"success": False, "error": "Unauthorized: AI Agent is restricted to the authorized license key."}
+            )
+
+    return await call_next(request)
+
+# Enable CORS (added AFTER license middleware so CORSMiddleware runs outermost and wraps 403/200 responses)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -976,30 +1030,32 @@ async def api_enable_chat_ai(request: Request):
 # ==========================================
 @app.get("/api/workspaces/resolve")
 async def api_resolve_tenant_workspace(
+    request: Request,
     license_key: Optional[str] = Query(None),
     shop_name: Optional[str] = Query(None),
     email: Optional[str] = Query(None),
     tenant_id: Optional[str] = Query(None)
 ):
     """
-    Strict Multi-Tenant Workspace Resolver:
-    Resolves or registers a business workspace dynamically by license key / shop identity.
-    Guarantees RS Graphics (Workspace 1) is never mixed with client accounts.
+    Strict Single-License Workspace Resolver:
+    Permits workspace access ONLY for the authorized personal license key (RSC-NIKASH-IZ9I-4203-4480-AE0L).
     """
-    clean_lic = (license_key or "").strip().upper()
+    clean_lic = (license_key or request.headers.get("X-License-Key") or "").strip().upper()
     clean_shop = (shop_name or "").strip()
     clean_email = (email or "").strip().lower()
-    
-    # RS Graphics Master Account check
-    # CRITICAL: If a specific branch tenant_id is provided, it must NEVER be routed to Master Workspace 1!
-    is_master = not clean_tenant and (
-        clean_lic == "RSC-NIKASH-TSXB-2894-6302-920Q" or
-        "rs graphics" in clean_shop.lower() or
-        "আর এস গ্রাফিক্স" in clean_shop or
-        "rsgraphics" in clean_email or
-        "admin@rsgraphics" in clean_email
-    )
-    
+    clean_tenant = (tenant_id or "").strip()
+
+    if clean_lic != settings.AUTHORIZED_LICENSE_KEY:
+        return {
+            "success": False,
+            "workspace_id": None,
+            "is_master": False,
+            "authorized": False,
+            "workspace_name": clean_shop or "Restricted",
+            "message": "AI Agent is restricted to the authorized personal license key only."
+        }
+
+    is_master = not clean_tenant
     if is_master:
         return {
             "success": True,

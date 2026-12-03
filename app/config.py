@@ -9,6 +9,7 @@ load_dotenv(BASE_DIR / ".env")
 class Settings:
     PROJECT_NAME: str = "RS_AI Agent"
     VERSION: str = "1.0.0"
+    AUTHORIZED_LICENSE_KEY: str = os.getenv("AUTHORIZED_LICENSE_KEY", "RSC-NIKASH-IZ9I-4203-4480-AE0L").strip().upper()
     
     # Base Directories
     BASE_DIR: Path = BASE_DIR
