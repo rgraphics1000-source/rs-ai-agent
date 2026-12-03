@@ -1267,6 +1267,41 @@ async def handle_whatsapp_webhook_event(data: dict):
                     if st_rec_phone:
                         print(f"[WhatsApp Status] mid={st_id} recipient={mask_phone_number(st_rec_phone)} status={st_status}")
 
+                # Handle WhatsApp Business App Coexistence echoes (field: smb_message_echoes -> value.message_echoes)
+                message_echoes = value.get("message_echoes", [])
+                for echo_msg in message_echoes:
+                    echo_mid = str(echo_msg.get("id", "")).strip()
+                    if echo_mid and is_outbound_ai_message("whatsapp", echo_mid):
+                        print(f"[OUTBOUND_ECHO] ignored=true mid={echo_mid}")
+                        continue
+                    raw_to = str(echo_msg.get("to") or echo_msg.get("recipient_id") or "").strip()
+                    cust_phone = normalize_whatsapp_phone_number(raw_to)
+                    if cust_phone and not is_own_whatsapp_number(cust_phone):
+                        admin_msg_text = (
+                            (echo_msg.get("text") or {}).get("body")
+                            or (echo_msg.get("image") or {}).get("caption")
+                            or "[Admin WhatsApp Message/Media]"
+                        )
+                        new_v = set_admin_takeover(
+                            sender_id=cust_phone,
+                            workspace_id=workspace_id,
+                            takeover_by="human_admin_whatsapp",
+                            takeover_reason="human_admin_message"
+                        )
+                        add_muted_number(cust_phone)
+                        record_conversation_message(
+                            "whatsapp", cust_phone, "Customer", "admin", admin_msg_text,
+                            page_id=page_id, workspace_id=workspace_id, external_message_id=echo_mid,
+                            direction="OUTBOUND", sender_role="ADMIN"
+                        )
+                        message_debouncer.cancel_batch("whatsapp", workspace_id, cust_phone)
+                        try:
+                            from app.cloud_persistence import sync_workspace_training_to_cloud
+                            sync_workspace_training_to_cloud(int(workspace_id or 1))
+                        except Exception:
+                            pass
+                        print(f"[ADMIN_TAKEOVER_COEXISTENCE] workspace_id={workspace_id} customer={mask_phone_number(cust_phone)} new_v={new_v} — AI permanently blocked until admin unblocks.")
+
                 # Drop WhatsApp status callbacks if no customer message entries are present
                 if not value.get("messages"):
                     if statuses:
@@ -1327,12 +1362,18 @@ async def handle_whatsapp_webhook_event(data: dict):
                                     takeover_by="human_admin_whatsapp",
                                     takeover_reason="human_admin_message"
                                 )
+                                add_muted_number(cust_phone)
                                 record_conversation_message(
                                     "whatsapp", cust_phone, "Customer", "admin", admin_msg_text,
                                     page_id=page_id, workspace_id=workspace_id, external_message_id=msg_id,
                                     direction="OUTBOUND", sender_role="ADMIN"
                                 )
                                 message_debouncer.cancel_batch("whatsapp", workspace_id, cust_phone)
+                                try:
+                                    from app.cloud_persistence import sync_workspace_training_to_cloud
+                                    sync_workspace_training_to_cloud(int(workspace_id or 1))
+                                except Exception:
+                                    pass
                                 print(f"[ADMIN_TAKEOVER] workspace_id={workspace_id} conversation_id=whatsapp_{cust_phone} customer_id={cust_phone} source=whatsapp takeover_by=human_admin_whatsapp conversation_version={new_v}")
                                 print(f"[ADMIN_MESSAGE] sender_role=ADMIN channel=whatsapp customer_id={cust_phone} mid={msg_id}")
                             else:
@@ -1497,7 +1538,11 @@ async def handle_whatsapp_webhook_event(data: dict):
                     clean_cmd = msg_text.strip().lower()
                     if clean_cmd in ["#ai", "[ai]", "#start", "#unmute", "#resume", "এআই চালু", "এআই অন"]:
                         cur_state = get_conversation_state(sender_id=sender_phone, workspace_id=workspace_id)
-                        admin_locked = is_muted_number(sender_phone) or cur_state.get("takeover_by") in ("admin_ui", "admin_muted") or cur_state.get("takeover_reason") in ("manual_block", "muted_or_blacklisted")
+                        admin_locked = (
+                            cur_state.get("takeover_by") != "customer_command" or
+                            is_muted_number(sender_phone) or
+                            cur_state.get("takeover_reason") in ("human_admin_reply", "human_admin_message", "human_admin_media", "manual_block", "muted_or_blacklisted")
+                        )
                         if admin_locked:
                             print(f"[AI_BLOCKED] reason=admin_locked_cannot_self_unblock workspace_id={workspace_id} sender_id={masked_sender}")
                             continue

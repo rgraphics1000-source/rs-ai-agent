@@ -829,9 +829,15 @@ async def api_send_saved_media(request: Request):
         takeover_by="admin_ui_media",
         takeover_reason="human_admin_media"
     )
+    if sender_id:
+        add_muted_number(str(sender_id))
+    try:
+        sync_workspace_training_to_cloud(int(ws_id or 1))
+    except Exception:
+        pass
     print(f"[ADMIN_TAKEOVER] workspace_id={ws_id} conversation_id={cid} customer_id={sender_id} source=omnichat_media takeover_by=admin_ui_media conversation_version={new_v}")
     print(f"[ADMIN_MESSAGE] sender_role=ADMIN channel={channel} customer_id={sender_id}")
-    return {"success": True}
+    return {"success": True, "blocked": True, "human_takeover": 1, "ai_enabled": False}
 
 # ==========================================
 # 5.2 OMNICHAT (INBOX) APIS (MULTI-PAGE & WORKSPACE AWARE)
@@ -903,10 +909,16 @@ async def api_admin_send_reply(request: Request):
         takeover_by="admin_ui",
         takeover_reason="human_admin_reply"
     )
+    if sender_id:
+        add_muted_number(str(sender_id))
+    try:
+        sync_workspace_training_to_cloud(int(workspace_id or 1))
+    except Exception:
+        pass
     print(f"[ADMIN_TAKEOVER] workspace_id={workspace_id} conversation_id={cid} customer_id={sender_id} source=omnichat_ui takeover_by=admin_ui conversation_version={new_v}")
     print(f"[ADMIN_MESSAGE] sender_role=ADMIN channel={channel} customer_id={sender_id}")
             
-    return {"success": True, "message": "Reply delivered successfully"}
+    return {"success": True, "message": "Reply delivered successfully", "blocked": True, "human_takeover": 1, "ai_enabled": False}
 
 @app.post("/api/omnichat/toggle-ai")
 async def api_toggle_chat_ai(request: Request):

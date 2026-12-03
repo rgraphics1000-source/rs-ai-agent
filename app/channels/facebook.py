@@ -101,7 +101,7 @@ def subscribe_facebook_page_webhooks(page_id: str = None, page_token: str = None
     graph_version = getattr(settings, "META_GRAPH_VERSION", "v19.0") or "v19.0"
     url = f"https://graph.facebook.com/{graph_version}/{pid}/subscribed_apps"
     params = {
-        "subscribed_fields": "feed,messages,messaging_postbacks,message_deliveries,message_reads,conversations",
+        "subscribed_fields": "feed,messages,messaging_postbacks,message_deliveries,message_reads,conversations,message_echoes",
         "access_token": clean_token
     }
 
@@ -113,13 +113,25 @@ def subscribe_facebook_page_webhooks(page_id: str = None, page_token: str = None
         except Exception:
             resp_data = {"raw": r.text}
 
+        if not (r.status_code == 200 and resp_data.get("success") is True):
+            # Safe fallback without message_echoes if page permission rejects it
+            params_fallback = {
+                "subscribed_fields": "feed,messages,messaging_postbacks,message_deliveries,message_reads,conversations",
+                "access_token": clean_token
+            }
+            r = requests.post(url, params=params_fallback, timeout=12)
+            try:
+                resp_data = r.json()
+            except Exception:
+                resp_data = {"raw": r.text}
+
         if r.status_code == 200 and resp_data.get("success") is True:
-            print(f"[Facebook Webhook Subscription SUCCESS]: Page {pid} subscribed to fields (feed, messages).")
+            print(f"[Facebook Webhook Subscription SUCCESS]: Page {pid} subscribed to fields (feed, messages, message_echoes).")
             return {
                 "success": True,
                 "page_id": pid,
-                "subscribed_fields": ["feed", "messages", "messaging_postbacks", "conversations"],
-                "message": "Facebook Page successfully subscribed to Meta Webhook (feed, messages)!"
+                "subscribed_fields": ["feed", "messages", "messaging_postbacks", "conversations", "message_echoes"],
+                "message": "Facebook Page successfully subscribed to Meta Webhook (feed, messages, message_echoes)!"
             }
         else:
             print(f"[Facebook Webhook Subscription ERROR {r.status_code}]: {r.text}")
@@ -393,6 +405,11 @@ def send_fb_media_message_detailed(
                 except Exception:
                     msg_id, att_id = "", ""
                 update_media_delivery_status(delivery_key, "SENT", meta_message_id=msg_id, attachment_id=att_id)
+                if msg_id:
+                    try:
+                        record_outbound_ai_message("facebook", msg_id, workspace_id=workspace_id, page_id_or_phone_id=eff_page_id)
+                    except Exception:
+                        pass
                 print(f"[Facebook Media Delivery SUCCESS] workspace_id={workspace_id} recipient={masked_rec} media={filename} http_status=200 message_id={msg_id} attachment_id={att_id}")
                 return True, msg_id
             else:
@@ -426,6 +443,11 @@ def send_fb_media_message_detailed(
             except Exception:
                 msg_id, att_id = "", ""
             update_media_delivery_status(delivery_key, "SENT", meta_message_id=msg_id, attachment_id=att_id)
+            if msg_id:
+                try:
+                    record_outbound_ai_message("facebook", msg_id, workspace_id=workspace_id, page_id_or_phone_id=eff_page_id)
+                except Exception:
+                    pass
             print(f"[Facebook Media Delivery SUCCESS] workspace_id={workspace_id} recipient={masked_rec} media={filename} http_status=200 message_id={msg_id} attachment_id={att_id}")
             return True, msg_id
         else:
@@ -1175,7 +1197,7 @@ async def handle_facebook_webhook_event(data: dict):
 
                     # Detect if message was an echo or sent by the Page
                     if is_echo or (sender_id == page_id) or (get_connected_page(sender_id) is not None):
-                        actual_cust_id = recipient_id if (sender_id == page_id or get_connected_page(sender_id) is not None) else sender_id
+                        actual_cust_id = recipient_id if (is_echo or sender_id == page_id or get_connected_page(sender_id) is not None) else sender_id
                         
                         # Distinguish AI bot outgoing echo vs Human Admin takeover
                         is_our_app = bool(app_id and str(app_id).strip() == str(settings.META_APP_ID).strip())
@@ -1186,18 +1208,24 @@ async def handle_facebook_webhook_event(data: dict):
                             continue
 
                         # Page Owner / Human Admin typed a message manually in Meta Business Suite / Page Inbox
-                        echo_text = msg.get("text", "")
-                        from app.database import set_admin_takeover
+                        echo_text = msg.get("text", "") or "[Admin Message/Media]"
+                        from app.database import set_admin_takeover, add_muted_number
                         new_v = set_admin_takeover(sender_id=actual_cust_id, workspace_id=workspace_id, takeover_by="page_admin_echo", takeover_reason="human_admin_message")
+                        add_muted_number(actual_cust_id)
                         record_conversation_message(
                             "facebook", actual_cust_id, "Customer", "admin", echo_text,
                             page_id=page_id, workspace_id=workspace_id, external_message_id=msg_id,
                             direction="OUTBOUND", sender_role="ADMIN"
                         )
                         message_debouncer.cancel_batch("facebook", workspace_id, actual_cust_id)
+                        try:
+                            from app.cloud_persistence import sync_workspace_training_to_cloud
+                            sync_workspace_training_to_cloud(int(workspace_id or 1))
+                        except Exception:
+                            pass
                         print(f"[ADMIN_TAKEOVER] workspace_id={workspace_id} conversation_id=facebook_{actual_cust_id} customer_id={actual_cust_id} source=facebook takeover_by=page_admin_echo conversation_version={new_v}")
                         print(f"[ADMIN_MESSAGE] sender_role=ADMIN channel=facebook customer_id={actual_cust_id} mid={msg_id}")
-                        print(f"[Facebook Human Takeover AUTO-ACTIVATED]: Page Owner/Admin replied to customer {actual_cust_id}: '{echo_text[:30]}'. AI paused for this conversation.")
+                        print(f"[Facebook Human Takeover AUTO-ACTIVATED]: Page Owner/Admin replied to customer {actual_cust_id}: '{echo_text[:30]}'. AI permanently blocked for this customer until admin unblocks.")
                         continue
 
                     # Inbound Customer Message Check
@@ -1333,7 +1361,11 @@ async def handle_facebook_webhook_event(data: dict):
                     clean_cmd = msg_text.strip().lower()
                     if clean_cmd in ["#ai", "[ai]", "start ai", "#start", "#unmute", "#resume", "এআই চালু", "এআই অন"]:
                         cur_state = get_conversation_state(sender_id=sender_id, workspace_id=workspace_id)
-                        admin_locked = is_muted_number(sender_id) or cur_state.get("takeover_by") in ("admin_ui", "admin_muted") or cur_state.get("takeover_reason") in ("manual_block", "muted_or_blacklisted")
+                        admin_locked = (
+                            cur_state.get("takeover_by") != "customer_command" or
+                            is_muted_number(sender_id) or
+                            cur_state.get("takeover_reason") in ("human_admin_reply", "human_admin_message", "human_admin_media", "manual_block", "muted_or_blacklisted")
+                        )
                         if admin_locked:
                             print(f"[AI_BLOCKED] reason=admin_locked_cannot_self_unblock workspace_id={workspace_id} sender_id={sender_id}")
                             continue
@@ -1444,8 +1476,25 @@ async def handle_facebook_webhook_event(data: dict):
                     user_id = str(from_user.get("id") or value.get("sender_id") or "").strip()
                     comment_text = str(value.get("message") or value.get("comment_text") or value.get("text") or "").strip()
 
-                    # Prevent replying to own page comments
+                    # Prevent replying to own page comments & auto-block customer if admin manually replied to their comment
                     if user_id and (user_id == page_id or (page_conn and user_id == str(page_conn.get("page_id")))):
+                        parent_cid = str(value.get("parent_id") or "").strip()
+                        if parent_cid and parent_cid != post_id:
+                            try:
+                                conn_p = get_db_connection()
+                                prow = conn_p.execute("SELECT user_id FROM comment_logs WHERE comment_id = ? LIMIT 1", (parent_cid,)).fetchone()
+                                conn_p.close()
+                                if prow and prow["user_id"]:
+                                    target_cust_uid = str(prow["user_id"]).strip()
+                                    if target_cust_uid and target_cust_uid != page_id:
+                                        from app.database import set_admin_takeover, add_muted_number
+                                        set_admin_takeover(sender_id=target_cust_uid, workspace_id=workspace_id, takeover_by="page_admin_comment", takeover_reason="human_admin_reply")
+                                        add_muted_number(target_cust_uid)
+                                        from app.cloud_persistence import sync_workspace_training_to_cloud
+                                        sync_workspace_training_to_cloud(int(workspace_id or 1))
+                                        print(f"[ADMIN_TAKEOVER_COMMENT] Blocked customer {target_cust_uid} after admin replied to comment {parent_cid}")
+                            except Exception as ce:
+                                print(f"[Comment Admin Block Notice]: {ce}")
                         continue
 
                     # Check settings (Global Master Switch + Page Switch + Blocked User Check)
