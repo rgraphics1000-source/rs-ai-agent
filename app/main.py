@@ -182,14 +182,54 @@ def startup_event():
     except Exception as e:
         print(f"[WA Consistency Exception]: {e}")
 
-    # Run webhook subscription in background daemon thread to ensure instant port binding
+    # Run webhook subscription & background Facebook admin sync in daemon threads
     import threading
     def _bg_subscribe():
         try:
             subscribe_facebook_page_webhooks()
         except Exception as e:
             print(f"[Facebook Auto-Subscribe on Startup Exception]: {e}")
+        try:
+            from app.channels.whatsapp import subscribe_whatsapp_waba_webhooks
+            subscribe_whatsapp_waba_webhooks()
+        except Exception as e:
+            print(f"[WhatsApp WABA Auto-Subscribe Exception]: {e}")
     threading.Thread(target=_bg_subscribe, daemon=True).start()
+
+    # Background Facebook Graph API Human-Admin Sync (catches Messenger replies within ~15s even without webhook echo)
+    def _bg_fb_admin_sync():
+        import time
+        from app.channels.facebook import detect_facebook_human_admin_reply_via_graph, get_fb_token
+        time.sleep(20)
+        while True:
+            try:
+                conn_s = get_db_connection()
+                rows_s = conn_s.execute("""
+                    SELECT id, sender_id, page_id, workspace_id FROM conversations
+                    WHERE channel = 'facebook'
+                      AND COALESCE(human_takeover, 0) = 0
+                      AND COALESCE(admin_takeover, 0) = 0
+                      AND COALESCE(ai_enabled, 1) = 1
+                      AND sender_id IS NOT NULL AND sender_id != ''
+                      AND updated_at >= datetime('now', '-3 hours')
+                    ORDER BY updated_at DESC LIMIT 5
+                """).fetchall()
+                conn_s.close()
+                for row_s in rows_s:
+                    pid = str(row_s["page_id"] or get_setting("fb_page_id") or settings.FB_PAGE_ID or "105116472071659").strip()
+                    p_conn = get_connected_page(pid)
+                    tok = (p_conn.get("page_access_token") if p_conn else None) or get_fb_token(pid)
+                    detect_facebook_human_admin_reply_via_graph(
+                        sender_id=str(row_s["sender_id"]),
+                        page_id=pid,
+                        page_token=tok,
+                        workspace_id=int(row_s["workspace_id"] or 1),
+                    )
+            except Exception as sync_err:
+                print(f"[FB Admin Graph Sync Notice]: {sync_err}")
+            time.sleep(15)
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        threading.Thread(target=_bg_fb_admin_sync, daemon=True).start()
 
     # Self-ping keepalive loop to prevent Render free-tier idle spin-down
     def _bg_keepalive():
@@ -436,7 +476,7 @@ async def api_list_products(workspace_id: Optional[int] = Query(None)):
 async def api_add_product(
     name: str = Form(...),
     code: str = Form(""),
-    price: float = Form(...),
+    price: float = Form(0.0),
     discount_price: Optional[float] = Form(None),
     stock: int = Form(10),
     category: str = Form("General"),
@@ -500,7 +540,7 @@ async def api_edit_product(
     product_id: int,
     name: str = Form(...),
     code: str = Form(""),
-    price: float = Form(...),
+    price: float = Form(0.0),
     discount_price: Optional[float] = Form(None),
     stock: int = Form(10),
     category: str = Form("General"),
@@ -919,6 +959,101 @@ async def api_admin_send_reply(request: Request):
     print(f"[ADMIN_MESSAGE] sender_role=ADMIN channel={channel} customer_id={sender_id}")
             
     return {"success": True, "message": "Reply delivered successfully", "blocked": True, "human_takeover": 1, "ai_enabled": False}
+
+@app.post("/api/omnichat/send-media")
+async def api_admin_send_media(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    conversation_id: Optional[str] = Form(None),
+    sender_id: Optional[str] = Form(""),
+    channel: Optional[str] = Form(""),
+    caption: Optional[str] = Form(""),
+    workspace_id: int = Form(1),
+    image_data_url: Optional[str] = Form("")
+):
+    """Uploads an image/media from Web or Mobile and sends it directly to the customer (auto-blocking AI for that customer)."""
+    ct = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ct:
+        j = await request.json()
+        conversation_id = str(j.get("conversation_id") or "")
+        sender_id = str(j.get("sender_id") or "")
+        channel = str(j.get("channel") or "")
+        caption = str(j.get("caption") or "")
+        workspace_id = int(j.get("workspace_id") or 1)
+        image_data_url = str(j.get("image_data_url") or "")
+
+    cid = int(conversation_id) if conversation_id and str(conversation_id).isdigit() else None
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    conv = None
+    if cid:
+        conv = cursor.execute("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()
+    if not conv and sender_id:
+        conv = cursor.execute("SELECT * FROM conversations WHERE sender_id = ? ORDER BY id DESC LIMIT 1", (str(sender_id).strip(),)).fetchone()
+        if conv:
+            cid = conv["id"]
+
+    eff_channel = (conv["channel"] if conv else channel or "whatsapp").lower()
+    eff_sender = (conv["sender_id"] if conv else sender_id or "").strip()
+    eff_page_id = (conv["page_id"] if conv and "page_id" in conv.keys() else "")
+    eff_ws_id = int((conv["workspace_id"] if conv and "workspace_id" in conv.keys() else workspace_id) or 1)
+
+    if not eff_sender:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Missing customer sender_id or valid conversation")
+
+    rel_url = ""
+    if file and file.filename:
+        media_dir = settings.UPLOADS_DIR / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        ext = Path(file.filename).suffix or ".jpg"
+        clean_fname = f"inbox_{int(time.time())}_{uuid.uuid4().hex[:6]}{ext}"
+        save_path = media_dir / clean_fname
+        contents = await file.read()
+        with open(save_path, "wb") as f_out:
+            f_out.write(contents)
+        rel_url = f"/static/uploads/media/{clean_fname}"
+        save_media_blob_to_cloud(rel_url, contents)
+    elif image_data_url and image_data_url.startswith("data:"):
+        rel_url = materialize_data_uri_to_file(image_data_url, subdir="media", prefix="inbox")
+
+    if not rel_url:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Image file or image_data_url is required")
+
+    if "what" in eff_channel:
+        send_ok = send_whatsapp_image(eff_sender, rel_url, caption=(caption or ""), page_id=eff_page_id)
+    elif "face" in eff_channel or "mess" in eff_channel:
+        send_ok = send_fb_media_message(eff_sender, "image", rel_url, page_id=eff_page_id, workspace_id=eff_ws_id)
+    else:
+        send_ok = True
+
+    if not send_ok:
+        conn.close()
+        return JSONResponse(status_code=500, content={"success": False, "error": f"Failed to deliver image via {eff_channel}"})
+
+    msg_text = (caption or "").strip() or "📷 [ছবি পাঠানো হয়েছে]"
+    if cid:
+        cursor.execute("""
+            INSERT INTO messages (conversation_id, sender_type, message_type, content, media_url, direction, sender_role)
+            VALUES (?, 'admin', 'image', ?, ?, 'OUTBOUND', 'ADMIN')
+        """, (cid, msg_text, rel_url))
+        conn.commit()
+    conn.close()
+
+    set_admin_takeover(
+        conversation_id=cid,
+        sender_id=eff_sender,
+        workspace_id=eff_ws_id,
+        takeover_by="admin_ui_media",
+        takeover_reason="human_admin_media"
+    )
+    add_muted_number(eff_sender)
+    try:
+        sync_workspace_training_to_cloud(eff_ws_id)
+    except Exception:
+        pass
+    return {"success": True, "media_url": rel_url, "blocked": True, "human_takeover": 1, "ai_enabled": False}
 
 @app.post("/api/omnichat/toggle-ai")
 async def api_toggle_chat_ai(request: Request):

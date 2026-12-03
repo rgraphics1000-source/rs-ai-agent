@@ -864,6 +864,12 @@ def send_fb_private_reply_to_comment(comment_id: str, message: str, page_token: 
     try:
         r = requests.post(url, params=params, json=payload, headers=headers, timeout=10)
         if r.status_code == 200:
+            try:
+                out_mid = r.json().get("message_id", "")
+                if out_mid:
+                    record_outbound_ai_message("facebook", out_mid, workspace_id=1, page_id_or_phone_id=str(page_id or ""))
+            except Exception:
+                pass
             print(f"[Facebook Private Reply SUCCESS]: Sent private reply to comment {comment_id}")
             return True
         else:
@@ -1381,10 +1387,9 @@ async def handle_facebook_webhook_event(data: dict):
                         actual_cust_id = recipient_id if (is_echo or sender_id == page_id or get_connected_page(sender_id) is not None) else sender_id
                         
                         # Distinguish AI bot outgoing echo vs Human Admin takeover
-                        is_our_app = bool(app_id and str(app_id).strip() == str(settings.META_APP_ID).strip())
                         is_ai_outbound = is_outbound_ai_message("facebook", msg_id) if msg_id else False
 
-                        if is_our_app or is_ai_outbound:
+                        if is_ai_outbound:
                             print(f"[OUTBOUND_ECHO] ignored=true mid={msg_id} recipient={actual_cust_id}")
                             continue
 

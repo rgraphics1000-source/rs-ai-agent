@@ -1588,3 +1588,34 @@ async def handle_whatsapp_webhook_event(data: dict):
     except Exception as e:
         print(f"[WhatsApp Webhook Handler Error]: {e}")
 
+
+def subscribe_whatsapp_waba_webhooks(waba_id: str = None, access_token: str = None) -> dict:
+    """Subscribes the WABA to Meta webhook events including smb_message_echoes for Coexistence Admin detection."""
+    eff_waba = (waba_id or get_setting("whatsapp_waba_id") or settings.WHATSAPP_WABA_ID or "").strip()
+    eff_tok = (
+        access_token
+        or get_setting("whatsapp_access_token")
+        or get_setting("meta_system_user_access_token")
+        or settings.WHATSAPP_ACCESS_TOKEN
+        or ""
+    ).strip()
+    if not eff_waba or not eff_tok or eff_tok.startswith("EAA_TEST"):
+        return {"success": False, "error": "missing_waba_or_token"}
+
+    graph_version = getattr(settings, "META_GRAPH_VERSION", "v19.0") or "v19.0"
+    url = f"https://graph.facebook.com/{graph_version}/{eff_waba}/subscribed_apps"
+    try:
+        r = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {eff_tok}"},
+            data={"subscribed_fields": "messages,smb_message_echoes"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            r = requests.post(url, headers={"Authorization": f"Bearer {eff_tok}"}, timeout=10)
+        print(f"[WhatsApp WABA Webhook Subscription]: waba={eff_waba} status={r.status_code} body={r.text[:160]}")
+        return {"success": r.status_code == 200, "status_code": r.status_code, "body": r.text}
+    except Exception as e:
+        print(f"[WhatsApp WABA Subscription Notice]: {e}")
+        return {"success": False, "error": str(e)}
+
