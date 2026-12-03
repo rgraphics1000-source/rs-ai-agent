@@ -2558,7 +2558,7 @@ async def api_debug_check_conv(conversation_id: int):
             return {"success": False, "error": "Conversation not found"}
         conv = dict(row)
         msgs = conn.execute(
-            "SELECT id, role, substr(content, 1, 140) AS content, timestamp, message_id FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 10",
+            "SELECT id, sender_type, sender_role, direction, processing_status, substr(content, 1, 140) AS content, created_at, external_message_id, turn_version FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 10",
             (conversation_id,),
         ).fetchall()
         msg_list = [dict(m) for m in msgs]
@@ -2568,17 +2568,17 @@ async def api_debug_check_conv(conversation_id: int):
     sender = str(conv.get("sender_id") or "")
     channel = str(conv.get("channel") or "whatsapp")
     ws_id = int(conv.get("workspace_id") or 1)
-    state = get_conversation_state(channel, sender, ws_id) if sender else {}
-    ai_active = is_conversation_ai_active(conversation_id)
-    turns = get_conversation_turn_versions(conversation_id)
-    muted = is_muted_number(sender, ws_id) if sender else False
+    state = get_conversation_state(sender_id=sender or None, conversation_id=conversation_id, workspace_id=ws_id)
+    ai_active = is_conversation_ai_active(sender_id=sender or None, conversation_id=conversation_id, workspace_id=ws_id)
+    turns = get_conversation_turn_versions(channel, sender, workspace_id=ws_id) if sender else {}
+    muted = is_muted_number(sender) if sender else False
 
     with _LIVE_LOG_LOCK:
         all_lines = list(_LIVE_LOG_BUFFER)
     matched_logs = [
         _redact_log_line(ln)
         for ln in all_lines
-        if (sender and sender[-8:] in ln) or str(conversation_id) in ln
+        if (sender and len(sender) >= 6 and sender[-8:] in ln) or str(conversation_id) in ln
     ][-60:]
 
     return {
@@ -2591,4 +2591,54 @@ async def api_debug_check_conv(conversation_id: int):
         "global_ai_enabled": get_setting("ai_enabled", "true"),
         "recent_messages": msg_list,
         "matched_logs": matched_logs,
+    }
+
+
+@app.get("/api/debug/token-health")
+async def api_debug_token_health():
+    """Verify live WhatsApp, Facebook, and Gemini credentials without exposing secrets."""
+    from app.channels.whatsapp import resolve_whatsapp_access_token
+    from app.channels.facebook import get_fb_token
+    wa_pid = str(get_setting("whatsapp_phone_number_id") or settings.WHATSAPP_PHONE_NUMBER_ID or "418451426636680").strip()
+    wa_acc = get_whatsapp_account_by_phone_id(wa_pid) or get_whatsapp_account_by_workspace_id(1)
+    wa_res = resolve_whatsapp_access_token(wa_account=wa_acc, workspace_id=1, phone_number_id=wa_pid)
+    wa_safe = {
+        "is_valid": bool(wa_res.get("is_valid")),
+        "source": wa_res.get("source"),
+        "key": wa_res.get("key"),
+        "phone_number_id": wa_res.get("phone_number_id"),
+        "reason": wa_res.get("reason"),
+        "candidates": wa_res.get("candidate_validation_results"),
+    }
+
+    fb_pid = str(get_setting("fb_page_id") or settings.FB_PAGE_ID or "105116472071659").strip()
+    fb_tok = get_fb_token(fb_pid)
+    fb_info = {"configured": bool(fb_tok), "page_id": fb_pid, "valid": False}
+    if fb_tok:
+        try:
+            r_fb = requests.get(f"https://graph.facebook.com/{settings.META_GRAPH_VERSION}/{fb_pid}?fields=id,name", params={"access_token": fb_tok}, timeout=8)
+            fb_info["status_code"] = r_fb.status_code
+            fb_info["valid"] = r_fb.status_code == 200
+            fb_info["body"] = r_fb.json() if r_fb.status_code == 200 else r_fb.text[:200]
+        except Exception as fe:
+            fb_info["error"] = str(fe)
+
+    g_key = str(get_setting("gemini_api_key") or settings.GEMINI_API_KEY or "").strip()
+    g_model = str(get_setting("gemini_model") or settings.GEMINI_MODEL or "").strip()
+    gem_info = {"configured": bool(g_key), "len": len(g_key), "model": g_model, "live_ok": False}
+    if g_key:
+        try:
+            from google import genai
+            client = genai.Client(api_key=g_key)
+            resp = client.models.generate_content(model=g_model or "gemini-2.5-flash", contents="Reply with OK only.")
+            gem_info["live_ok"] = bool(getattr(resp, "text", ""))
+            gem_info["sample"] = str(getattr(resp, "text", ""))[:40]
+        except Exception as ge:
+            gem_info["error"] = str(ge)[:250]
+
+    return {
+        "success": True,
+        "whatsapp": wa_safe,
+        "facebook": fb_info,
+        "gemini": gem_info,
     }

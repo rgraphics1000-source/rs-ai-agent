@@ -1592,15 +1592,11 @@ async def handle_whatsapp_webhook_event(data: dict):
 def subscribe_whatsapp_waba_webhooks(waba_id: str = None, access_token: str = None) -> dict:
     """Subscribes the WABA to Meta webhook events including smb_message_echoes for Coexistence Admin detection."""
     eff_waba = (waba_id or get_setting("whatsapp_waba_id") or settings.WHATSAPP_WABA_ID or "").strip()
-    eff_tok = (
-        access_token
-        or get_setting("whatsapp_access_token")
-        or get_setting("meta_system_user_access_token")
-        or settings.WHATSAPP_ACCESS_TOKEN
-        or ""
-    ).strip()
-    if not eff_waba or not eff_tok or eff_tok.startswith("EAA_TEST"):
-        return {"success": False, "error": "missing_waba_or_token"}
+    eff_tok = (access_token or "").strip()
+    if not is_valid_meta_token(eff_tok):
+        eff_tok = resolve_whatsapp_token(workspace_id=1)
+    if not eff_waba or not is_valid_meta_token(eff_tok):
+        return {"success": False, "error": "missing_or_invalid_waba_token"}
 
     graph_version = getattr(settings, "META_GRAPH_VERSION", "v19.0") or "v19.0"
     url = f"https://graph.facebook.com/{graph_version}/{eff_waba}/subscribed_apps"
