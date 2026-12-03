@@ -330,8 +330,8 @@ def startup_event():
     print(f"[{settings.PROJECT_NAME}] Server started successfully on port {os.getenv('PORT', 8000)}.")
 
 # Lightweight Health Check Endpoints
-@app.get("/health")
-@app.get("/api/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 async def health_check():
     """Lightweight health check endpoint returning HTTP 200 without blocking or credentials requirement."""
     return {
