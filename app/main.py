@@ -2597,17 +2597,18 @@ async def api_debug_check_conv(conversation_id: int):
 @app.get("/api/debug/token-health")
 async def api_debug_token_health():
     """Verify live WhatsApp, Facebook, and Gemini credentials without exposing secrets."""
-    from app.channels.whatsapp import resolve_whatsapp_access_token
+    from app.channels.whatsapp import resolve_whatsapp_token_info
     from app.channels.facebook import get_fb_token
     wa_pid = str(get_setting("whatsapp_phone_number_id") or settings.WHATSAPP_PHONE_NUMBER_ID or "418451426636680").strip()
     wa_acc = get_whatsapp_account_by_phone_id(wa_pid) or get_whatsapp_account_by_workspace_id(1)
-    wa_res = resolve_whatsapp_access_token(wa_account=wa_acc, workspace_id=1, phone_number_id=wa_pid)
+    wa_res = resolve_whatsapp_token_info(wa_account=wa_acc, workspace_id=1, phone_number_id=wa_pid)
     wa_safe = {
         "is_valid": bool(wa_res.get("is_valid")),
         "source": wa_res.get("source"),
         "key": wa_res.get("key"),
         "phone_number_id": wa_res.get("phone_number_id"),
         "reason": wa_res.get("reason"),
+        "meta_validation": wa_res.get("meta_validation"),
         "candidates": wa_res.get("candidate_validation_results"),
     }
 
