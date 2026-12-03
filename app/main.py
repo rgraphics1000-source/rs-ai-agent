@@ -1,9 +1,13 @@
 import os
 import sys
+import re
 import json
 import csv
 import io
+import time
 import uuid
+import threading
+from collections import deque
 import requests
 import httpx
 from typing import Optional, List
@@ -13,6 +17,72 @@ if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+_SERVER_STARTED_AT = time.time()
+_LIVE_LOG_LOCK = threading.Lock()
+_LIVE_LOG_BUFFER = deque(maxlen=500)
+
+
+class _LiveLogTee:
+    """Thread-safe stdout/stderr tee capturing recent server logs in memory for live diagnostics."""
+    _is_live_log_tee = True
+
+    def __init__(self, stream, label: str = "OUT"):
+        self._stream = stream
+        self._label = label
+        self._partial = ""
+
+    def write(self, data):
+        try:
+            res = self._stream.write(data)
+        except Exception:
+            res = len(data) if data else 0
+        if not data:
+            return res
+        try:
+            text = data if isinstance(data, str) else str(data)
+            with _LIVE_LOG_LOCK:
+                self._partial += text
+                while "\n" in self._partial:
+                    line, self._partial = self._partial.split("\n", 1)
+                    line = line.rstrip("\r")
+                    if line:
+                        ts = datetime.utcnow().strftime("%H:%M:%S")
+                        _LIVE_LOG_BUFFER.append(f"[{ts}][{self._label}] {line[:600]}")
+        except Exception:
+            pass
+        return res
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except Exception:
+            pass
+
+    def isatty(self):
+        return False
+
+    @property
+    def encoding(self):
+        return getattr(self._stream, "encoding", "utf-8")
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+if not getattr(sys.stdout, "_is_live_log_tee", False):
+    sys.stdout = _LiveLogTee(sys.stdout, "OUT")
+if not getattr(sys.stderr, "_is_live_log_tee", False):
+    sys.stderr = _LiveLogTee(sys.stderr, "ERR")
+
+
+def _redact_log_line(line: str) -> str:
+    line = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza***REDACTED***", line)
+    line = re.sub(r"EA[0-9A-Za-z]{15,}", "EA***REDACTED***", line)
+    line = re.sub(r"Bearer\s+[0-9A-Za-z\-_\.=]+", "Bearer ***REDACTED***", line, flags=re.IGNORECASE)
+    line = re.sub(r"(access_token=)[^&\s\"']+", r"\1***REDACTED***", line, flags=re.IGNORECASE)
+    line = re.sub(r"sk-[0-9A-Za-z\-_]{10,}", "sk-***REDACTED***", line)
+    return line
 from fastapi import FastAPI, Request, Response, Form, File, UploadFile, Query, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, PlainTextResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -198,10 +268,10 @@ def startup_event():
 
     # Background Facebook Graph API Human-Admin Sync (catches Messenger replies within ~15s even without webhook echo)
     def _bg_fb_admin_sync():
-        import time
         from app.channels.facebook import detect_facebook_human_admin_reply_via_graph, get_fb_token
         time.sleep(20)
         while True:
+            conn_s = None
             try:
                 conn_s = get_db_connection()
                 rows_s = conn_s.execute("""
@@ -214,7 +284,16 @@ def startup_event():
                       AND updated_at >= datetime('now', '-3 hours')
                     ORDER BY updated_at DESC LIMIT 5
                 """).fetchall()
-                conn_s.close()
+            except Exception as sync_err:
+                print(f"[FB Admin Graph Sync Notice]: {sync_err}")
+                rows_s = []
+            finally:
+                if conn_s is not None:
+                    try:
+                        conn_s.close()
+                    except Exception:
+                        pass
+            try:
                 for row_s in rows_s:
                     pid = str(row_s["page_id"] or get_setting("fb_page_id") or settings.FB_PAGE_ID or "105116472071659").strip()
                     p_conn = get_connected_page(pid)
@@ -226,26 +305,27 @@ def startup_event():
                         workspace_id=int(row_s["workspace_id"] or 1),
                     )
             except Exception as sync_err:
-                print(f"[FB Admin Graph Sync Notice]: {sync_err}")
+                print(f"[FB Admin Graph Sync Loop Notice]: {sync_err}")
             time.sleep(15)
     if not os.getenv("PYTEST_CURRENT_TEST"):
         threading.Thread(target=_bg_fb_admin_sync, daemon=True).start()
 
-    # Self-ping keepalive loop to prevent Render free-tier idle spin-down
+    # Self-ping keepalive loop to reduce Render idle spin-down
     def _bg_keepalive():
-        import time, urllib.request
-        time.sleep(180)
+        import urllib.request
+        time.sleep(45)
         while True:
             try:
                 server_domain = os.getenv("RENDER_EXTERNAL_URL") or "https://rs-ai-agent.onrender.com"
                 url = f"{server_domain.rstrip('/')}/health"
                 req = urllib.request.Request(url, headers={"User-Agent": "RS-AI-Agent-KeepAlive/1.0"})
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=20) as resp:
                     print(f"[KeepAlive Ping]: HTTP {resp.getcode()} to {url}")
             except Exception as k_err:
                 print(f"[KeepAlive Ping Notice]: {k_err}")
-            time.sleep(540)  # Ping every 9 minutes (Render sleeps at 15 minutes)
-    threading.Thread(target=_bg_keepalive, daemon=True).start()
+            time.sleep(240)  # Ping every 4 minutes
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        threading.Thread(target=_bg_keepalive, daemon=True).start()
 
     print(f"[{settings.PROJECT_NAME}] Server started successfully on port {os.getenv('PORT', 8000)}.")
 
@@ -2432,3 +2512,83 @@ async def whatsapp_events(request: Request, background_tasks: BackgroundTasks):
     data = await request.json()
     background_tasks.add_task(handle_whatsapp_webhook_event, data)
     return JSONResponse(content={"status": "EVENT_RECEIVED"})
+
+
+# ==========================================
+# LIVE DIAGNOSTICS (LICENSE-GATED)
+# ==========================================
+@app.get("/api/debug/logs")
+async def api_debug_logs(limit: int = 200, q: str = ""):
+    """Return recent redacted in-memory console logs & runtime health (X-License-Key gated)."""
+    safe_limit = max(1, min(int(limit or 200), 500))
+    with _LIVE_LOG_LOCK:
+        lines = list(_LIVE_LOG_BUFFER)
+    if q:
+        ql = q.lower()
+        lines = [ln for ln in lines if ql in ln.lower()]
+    tail = [_redact_log_line(ln) for ln in lines[-safe_limit:]]
+    ws1 = get_workspace(1) or {}
+    from app.channels.debouncer import message_debouncer
+    return {
+        "success": True,
+        "uptime_seconds": round(time.time() - _SERVER_STARTED_AT, 1),
+        "started_at_utc": datetime.utcfromtimestamp(_SERVER_STARTED_AT).isoformat(),
+        "now_utc": datetime.utcnow().isoformat(),
+        "ai_enabled": get_setting("ai_enabled", "true"),
+        "workspace_1": {
+            "id": ws1.get("id"),
+            "ai_enabled": ws1.get("ai_enabled"),
+            "wa_auto_reply": ws1.get("wa_auto_reply"),
+            "fb_auto_reply": ws1.get("fb_auto_reply"),
+        },
+        "debouncer_pending_keys": list(getattr(message_debouncer, "_batches", {}).keys()),
+        "total_buffered": len(_LIVE_LOG_BUFFER),
+        "logs": tail,
+    }
+
+
+@app.get("/api/debug/check-conv/{conversation_id}")
+async def api_debug_check_conv(conversation_id: int):
+    """Inspect why a conversation did or did not reply without mutating state."""
+    from app.database import get_conversation_turn_versions
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        if not row:
+            return {"success": False, "error": "Conversation not found"}
+        conv = dict(row)
+        msgs = conn.execute(
+            "SELECT id, role, substr(content, 1, 140) AS content, timestamp, message_id FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 10",
+            (conversation_id,),
+        ).fetchall()
+        msg_list = [dict(m) for m in msgs]
+    finally:
+        conn.close()
+
+    sender = str(conv.get("sender_id") or "")
+    channel = str(conv.get("channel") or "whatsapp")
+    ws_id = int(conv.get("workspace_id") or 1)
+    state = get_conversation_state(channel, sender, ws_id) if sender else {}
+    ai_active = is_conversation_ai_active(conversation_id)
+    turns = get_conversation_turn_versions(conversation_id)
+    muted = is_muted_number(sender, ws_id) if sender else False
+
+    with _LIVE_LOG_LOCK:
+        all_lines = list(_LIVE_LOG_BUFFER)
+    matched_logs = [
+        _redact_log_line(ln)
+        for ln in all_lines
+        if (sender and sender[-8:] in ln) or str(conversation_id) in ln
+    ][-60:]
+
+    return {
+        "success": True,
+        "conversation": conv,
+        "is_conversation_ai_active": ai_active,
+        "get_conversation_state": state,
+        "turn_versions": turns,
+        "is_muted": muted,
+        "global_ai_enabled": get_setting("ai_enabled", "true"),
+        "recent_messages": msg_list,
+        "matched_logs": matched_logs,
+    }
