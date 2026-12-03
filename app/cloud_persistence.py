@@ -171,11 +171,23 @@ def sync_workspace_training_to_cloud(workspace_id: int = 1):
                 "SELECT name, code, price, discount_price, stock, category, description, tags, image_url, gallery_images FROM products WHERE workspace_id = ? AND is_active = 1 ORDER BY id ASC",
                 (ws_id,)
             ).fetchall()]
+            global_ai_row = cur.execute("SELECT value FROM settings WHERE key = 'ai_enabled'").fetchone()
+            global_ai_val = str(global_ai_row[0]).strip().lower() if global_ai_row and global_ai_row[0] is not None else "true"
+            blacklist_row = cur.execute("SELECT value FROM settings WHERE key = 'blacklisted_ai_numbers'").fetchone()
+            blacklist_val = str(blacklist_row[0] or "") if blacklist_row else ""
+            blocked_rows = cur.execute(
+                "SELECT DISTINCT sender_id FROM conversations WHERE human_takeover = 1 OR admin_takeover = 1 OR ai_enabled = 0"
+            ).fetchall()
+            blocked_senders = [str(br[0]).strip() for br in blocked_rows if br and br[0]]
+
             _fs_set_doc(f"ai_agent_training_ws_{ws_id}", {
                 "rules_json": json.dumps(rules, ensure_ascii=False),
                 "faqs_json": json.dumps(faqs, ensure_ascii=False),
                 "media_json": json.dumps(media, ensure_ascii=False),
                 "products_json": json.dumps(products, ensure_ascii=False),
+                "global_ai_enabled": global_ai_val,
+                "blacklisted_ai_numbers": blacklist_val,
+                "blocked_senders_json": json.dumps(blocked_senders, ensure_ascii=False),
                 "updatedAt": datetime.now(timezone.utc).isoformat()
             })
         except Exception as e:
@@ -309,8 +321,40 @@ def restore_workspace_training_from_cloud(workspace_id: int = 1):
                             p.get("tags", ""), img_url, g_imgs if isinstance(g_imgs, str) else json.dumps(g_imgs), row[0]
                         ))
 
+        # 5. Restore Global Agent Offline / Online Master Switch & Blocked Customers
+        if "global_ai_enabled" in doc and doc.get("global_ai_enabled") is not None:
+            g_val = "false" if str(doc.get("global_ai_enabled")).strip().lower() == "false" else "true"
+            cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('ai_enabled', ?)", (g_val,))
+            try:
+                cur.execute("UPDATE workspaces SET ai_enabled = ? WHERE id = ?", (0 if g_val == "false" else 1, ws_id))
+            except Exception:
+                pass
+
+        if "blacklisted_ai_numbers" in doc and doc.get("blacklisted_ai_numbers") is not None:
+            bl_val = str(doc.get("blacklisted_ai_numbers") or "")
+            cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('blacklisted_ai_numbers', ?)", (bl_val,))
+
+        b_senders_raw = doc.get("blocked_senders_json", "")
+        if b_senders_raw:
+            try:
+                b_senders = json.loads(b_senders_raw)
+                if isinstance(b_senders, list):
+                    for sid in b_senders:
+                        clean_sid = str(sid or "").strip()
+                        if not clean_sid:
+                            continue
+                        cur.execute("""
+                            UPDATE conversations
+                            SET human_takeover = 1, admin_takeover = 1, ai_enabled = 0,
+                                takeover_by = COALESCE(takeover_by, 'admin_ui'),
+                                takeover_reason = COALESCE(takeover_reason, 'manual_block')
+                            WHERE sender_id = ? AND (workspace_id = ? OR workspace_id IS NULL)
+                        """, (clean_sid, ws_id))
+            except Exception:
+                pass
+
         conn.commit()
-        print(f"[CloudPersistence] Restored workspace {ws_id} training, FAQs, media & products from Firestore.")
+        print(f"[CloudPersistence] Restored workspace {ws_id} training, FAQs, media, products & block/offline states from Firestore.")
     except Exception as e:
         print(f"[CloudPersistence Restore Warning]: {e}")
     finally:

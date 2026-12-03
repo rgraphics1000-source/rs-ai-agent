@@ -1059,6 +1059,11 @@ async def api_toggle_chat_ai(request: Request):
                 pass
         print(f"[api_toggle_chat_ai Error]: {e}")
 
+    try:
+        sync_workspace_training_to_cloud(int(workspace_id or 1))
+    except Exception:
+        pass
+
     return {
         "success": True, 
         "human_takeover": human_takeover, 
@@ -1075,6 +1080,10 @@ async def api_enable_chat_ai(request: Request):
     sender_id = data.get("sender_id")
     workspace_id = data.get("workspace_id", 1)
     new_version = enable_conversation_ai(sender_id=sender_id, conversation_id=cid, workspace_id=workspace_id, enabled_by="admin_ui")
+    try:
+        sync_workspace_training_to_cloud(int(workspace_id or 1))
+    except Exception:
+        pass
     return {"success": True, "ai_enabled": True, "admin_takeover": False, "conversation_version": new_version}
 
 # ==========================================
@@ -1409,6 +1418,12 @@ async def api_save_settings(request: Request):
         else:
             print("[MASTER_SWITCH_AI_ENABLED] Global AI Master Switch turned ON.")
 
+    if any(k in data for k in ["ai_enabled", "blacklisted_ai_numbers"]):
+        try:
+            sync_workspace_training_to_cloud(1)
+        except Exception:
+            pass
+
     # Sync WhatsApp accounts if credentials updated
     if any(k in data for k in ["whatsapp_access_token", "meta_system_user_access_token", "whatsapp_phone_number_id", "whatsapp_waba_id"]):
         clear_token_validation_cache()
@@ -1497,6 +1512,50 @@ async def api_clear_sample_comment_logs():
     finally:
         conn.close()
 
+# Dedicated Global AI Agent Online/Offline Master Switch Endpoints
+@app.get("/api/agent/status")
+async def api_get_agent_status():
+    ai_on = get_setting("ai_enabled", "true").lower() != "false"
+    return {"success": True, "ai_enabled": ai_on, "offline": (not ai_on)}
+
+@app.post("/api/agent/status")
+async def api_set_agent_status(request: Request):
+    data = await request.json()
+    if "offline" in data and "ai_enabled" not in data:
+        ai_on = not bool(data.get("offline"))
+    else:
+        raw_val = data.get("ai_enabled", True)
+        if isinstance(raw_val, str):
+            ai_on = raw_val.strip().lower() not in ("false", "0", "no", "off")
+        else:
+            ai_on = bool(raw_val)
+
+    set_setting("ai_enabled", "true" if ai_on else "false")
+    try:
+        conn = get_db_connection()
+        conn.execute("UPDATE workspaces SET ai_enabled = ?", (1 if ai_on else 0,))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+    if not ai_on:
+        try:
+            from app.channels.debouncer import message_debouncer
+            message_debouncer.cancel_all_batches()
+        except Exception:
+            pass
+        print("[MASTER_SWITCH_AI_DISABLED] Entire AI Agent set OFFLINE by Admin. Zero customer replies active.")
+    else:
+        print("[MASTER_SWITCH_AI_ENABLED] Entire AI Agent set ONLINE by Admin.")
+
+    try:
+        sync_workspace_training_to_cloud(1)
+    except Exception:
+        pass
+
+    return {"success": True, "ai_enabled": ai_on, "offline": (not ai_on)}
+
 # Dedicated Muted / Blacklisted Contacts Endpoints
 @app.get("/api/muted-contacts")
 def api_get_muted_contacts():
@@ -1507,16 +1566,24 @@ def api_get_muted_contacts():
 @app.post("/api/muted-contacts/add")
 async def api_add_muted_contact(request: Request):
     data = await request.json()
-    phone = data.get("phone", "")
+    phone = (data.get("phone") or data.get("sender_id") or "").strip()
     updated_numbers = add_muted_number(phone)
+    try:
+        sync_workspace_training_to_cloud(1)
+    except Exception:
+        pass
     contacts = get_muted_contacts_detailed()
     return {"success": True, "message": f"{phone} মিউট লিস্টে যুক্ত হয়েছে", "contacts": contacts, "numbers": updated_numbers}
 
 @app.post("/api/muted-contacts/remove")
 async def api_remove_muted_contact(request: Request):
     data = await request.json()
-    phone = data.get("phone", "")
+    phone = (data.get("phone") or data.get("sender_id") or "").strip()
     updated_numbers = remove_muted_number(phone)
+    try:
+        sync_workspace_training_to_cloud(1)
+    except Exception:
+        pass
     contacts = get_muted_contacts_detailed()
     return {"success": True, "message": f"{phone} আন-মিউট করা হয়েছে", "contacts": contacts, "numbers": updated_numbers}
 

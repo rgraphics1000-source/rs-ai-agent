@@ -1324,9 +1324,19 @@ async def handle_facebook_webhook_event(data: dict):
                         direction="INBOUND", sender_role="CUSTOMER"
                     )
 
+                    # Global Master Offline Guard: If admin set entire agent OFFLINE, stay silent for ALL customers
+                    if get_setting("ai_enabled", "true").lower() == "false":
+                        print(f"[AI_OFFLINE_GLOBAL] workspace_id={workspace_id} conversation_id=facebook_{sender_id} — Agent is globally offline; message logged to Inbox only.")
+                        continue
+
                     # Check for Admin / Customer AI Control Commands (Direct inside Messenger)
                     clean_cmd = msg_text.strip().lower()
-                    if clean_cmd in ["#ai", "[ai]", "start ai", "#start", "#unmute", "#resume", "এআই চালু", "এআই অন", "চালু", "অন"]:
+                    if clean_cmd in ["#ai", "[ai]", "start ai", "#start", "#unmute", "#resume", "এআই চালু", "এআই অন"]:
+                        cur_state = get_conversation_state(sender_id=sender_id, workspace_id=workspace_id)
+                        admin_locked = is_muted_number(sender_id) or cur_state.get("takeover_by") in ("admin_ui", "admin_muted") or cur_state.get("takeover_reason") in ("manual_block", "muted_or_blacklisted")
+                        if admin_locked:
+                            print(f"[AI_BLOCKED] reason=admin_locked_cannot_self_unblock workspace_id={workspace_id} sender_id={sender_id}")
+                            continue
                         from app.database import enable_conversation_ai, remove_muted_number
                         enable_conversation_ai(sender_id=sender_id, workspace_id=workspace_id)
                         remove_muted_number(sender_id)
@@ -1438,11 +1448,15 @@ async def handle_facebook_webhook_event(data: dict):
                     if user_id and (user_id == page_id or (page_conn and user_id == str(page_conn.get("page_id")))):
                         continue
 
-                    # Check settings
+                    # Check settings (Global Master Switch + Page Switch + Blocked User Check)
+                    global_ai_on = get_setting("ai_enabled", "true").lower() != "false"
                     ai_enabled = bool(page_conn.get("ai_enabled", 1)) if page_conn else True
                     comments_enabled = bool(page_conn.get("comments_enabled", 1)) if page_conn else True
-                    if not ai_enabled or not comments_enabled:
-                        print(f"[Facebook Comment Skipped]: AI ({ai_enabled}) or Comments ({comments_enabled}) disabled for page {page_id}")
+                    if not global_ai_on or not ai_enabled or not comments_enabled:
+                        print(f"[Facebook Comment Skipped]: Global({global_ai_on}) / Page AI({ai_enabled}) / Comments({comments_enabled}) disabled for page {page_id}")
+                        continue
+                    if user_id and is_muted_number(user_id):
+                        print(f"[Facebook Comment Skipped]: Commenter {user_id} is blocked/muted.")
                         continue
 
                     auto_comment = get_setting("comment_auto_reply", "true").lower() == "true"

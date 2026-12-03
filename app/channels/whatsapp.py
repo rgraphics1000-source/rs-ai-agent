@@ -1488,9 +1488,19 @@ async def handle_whatsapp_webhook_event(data: dict):
                         direction="INBOUND", sender_role="CUSTOMER"
                     )
 
+                    # Global Master Offline Guard: If admin set entire agent OFFLINE, stay silent for ALL customers
+                    if get_setting("ai_enabled", "true").lower() == "false":
+                        print(f"[AI_OFFLINE_GLOBAL] workspace_id={workspace_id} conversation_id=whatsapp_{sender_phone} — Agent is globally offline; message logged to Inbox only.")
+                        continue
+
                     # Check for Admin / Customer AI Control Commands (Explicit commands only)
                     clean_cmd = msg_text.strip().lower()
                     if clean_cmd in ["#ai", "[ai]", "#start", "#unmute", "#resume", "এআই চালু", "এআই অন"]:
+                        cur_state = get_conversation_state(sender_id=sender_phone, workspace_id=workspace_id)
+                        admin_locked = is_muted_number(sender_phone) or cur_state.get("takeover_by") in ("admin_ui", "admin_muted") or cur_state.get("takeover_reason") in ("manual_block", "muted_or_blacklisted")
+                        if admin_locked:
+                            print(f"[AI_BLOCKED] reason=admin_locked_cannot_self_unblock workspace_id={workspace_id} sender_id={masked_sender}")
+                            continue
                         enable_conversation_ai(sender_id=sender_phone, workspace_id=workspace_id)
                         remove_muted_number(sender_phone)
                         send_whatsapp_message(sender_phone, "জি স্যার, আপনার জন্য এআই অটোমেশন পুনরায় চালু করা হয়েছে।", phone_id=effective_phone_id, token=effective_token, page_id=page_id, workspace_id=workspace_id)
