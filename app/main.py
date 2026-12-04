@@ -281,8 +281,8 @@ def startup_event():
                       AND COALESCE(admin_takeover, 0) = 0
                       AND COALESCE(ai_enabled, 1) = 1
                       AND sender_id IS NOT NULL AND sender_id != ''
-                      AND updated_at >= datetime('now', '-3 hours')
-                    ORDER BY updated_at DESC LIMIT 5
+                      AND updated_at >= datetime('now', '-6 hours')
+                    ORDER BY updated_at DESC LIMIT 20
                 """).fetchall()
             except Exception as sync_err:
                 print(f"[FB Admin Graph Sync Notice]: {sync_err}")

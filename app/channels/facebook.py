@@ -880,6 +880,30 @@ def send_fb_private_reply_to_comment(comment_id: str, message: str, page_token: 
         return False
 
 
+def is_automated_page_greeting_or_system_message(text: str) -> bool:
+    """
+    Returns True ONLY for automated Facebook Page Instant Reply / Welcome Greeting /
+    Ads Call-Prompt messages that Meta sends on behalf of the Page when a customer
+    starts a thread. These must NEVER trigger permanent human-admin takeover.
+    """
+    low = " ".join(str(text or "").split()).lower().strip()
+    if not low:
+        return False
+    auto_phrases = (
+        "please let us know how we can help you",
+        "hi ! please let us know how we can help",
+        "hi! please let us know how we can help",
+        "call now to get faster service",
+        "thanks for messaging us",
+        "thank you for messaging us",
+        "thank you for contacting us",
+        "we received your message and appreciate",
+        "we've received your message",
+        "this is an automated message",
+    )
+    return any(p in low for p in auto_phrases)
+
+
 def detect_facebook_human_admin_reply_via_graph(
     sender_id: str,
     page_id: str,
@@ -905,12 +929,13 @@ def detect_facebook_human_admin_reply_via_graph(
     url = f"https://graph.facebook.com/{graph_version}/{page_id}/conversations"
     params = {
         "user_id": str(sender_id).strip(),
-        "fields": "id,messages.limit(10){id,from,message,created_time}",
+        "fields": "id,messages.limit(10){id,from,message,created_time,attachments}",
         "access_token": clean_token,
     }
     try:
         r = requests.get(url, params=params, timeout=4.0)
         if r.status_code != 200:
+            print(f"[Facebook Graph Admin Sync Warning] sender={sender_id} http_status={r.status_code} err={r.text[:160]}")
             return {"detected": False, "http_status": r.status_code, "error": r.text[:250]}
         data = r.json()
         convs = data.get("data", [])
@@ -1003,16 +1028,20 @@ def detect_facebook_human_admin_reply_via_graph(
         if g_mid and is_outbound_ai_message("facebook", g_mid):
             continue
 
+        if g_text and is_automated_page_greeting_or_system_message(g_text):
+            continue
+
         g_text_norm = " ".join(g_text.split()).lower()
+        has_attachments = bool((gm.get("attachments") or {}).get("data"))
         if g_text_norm:
             if g_text_norm in ai_texts or (len(g_text_norm) >= 24 and g_text_norm[:45] in ai_texts):
                 continue
         else:
-            # Attachment-only Page message: check if AI sent media near the same second
+            # Attachment-only Page message: check if AI sent media near the same time
             if g_dt and any(abs((g_dt - adt).total_seconds()) <= 180 for adt in ai_media_timestamps):
                 continue
-            # Also skip empty attachment-only message if no text and media match ambiguous after restart
-            if not g_text:
+            # Only treat empty-text Page message as admin reply if it actually has an attachment and is fresh (<= 2 hours)
+            if not has_attachments or not g_dt or (now_utc - g_dt).total_seconds() > 7200:
                 continue
 
         # Confirmed Human Admin Reply via Graph API!
@@ -1198,6 +1227,9 @@ async def process_facebook_batch(batch: PendingBatch):
                 for img_path in item.get("urls", []):
                     if not img_path:
                         continue
+                    if not is_conversation_ai_active(sender_id=sender_id, workspace_id=workspace_id):
+                        print(f"[Facebook Mid-Turn Guard]: Stopping media_sequence for {sender_id} due to admin takeover.")
+                        return
                     full_img_url = img_path if img_path.startswith("http") else f"{base_server_url}{img_path}"
                     ok_img, sent_msg_id = send_fb_media_message_detailed(
                         recipient_id=sender_id,
@@ -1250,6 +1282,9 @@ async def process_facebook_batch(batch: PendingBatch):
         for img_path in matched_images:
             if not img_path:
                 continue
+            if not is_conversation_ai_active(sender_id=sender_id, workspace_id=workspace_id):
+                print(f"[Facebook Mid-Turn Guard]: Stopping matched_images for {sender_id} due to admin takeover.")
+                return
             full_img_url = img_path if img_path.startswith("http") else f"{base_server_url}{img_path}"
             img_sent, sent_msg_id = send_fb_media_message_detailed(
                 recipient_id=sender_id,
@@ -1395,6 +1430,10 @@ async def handle_facebook_webhook_event(data: dict):
 
                         # Page Owner / Human Admin typed a message manually in Meta Business Suite / Page Inbox
                         echo_text = msg.get("text", "") or "[Admin Message/Media]"
+                        if is_automated_page_greeting_or_system_message(echo_text):
+                            print(f"[OUTBOUND_AUTO_GREETING] ignored=true mid={msg_id} recipient={actual_cust_id} text='{echo_text[:45]}'")
+                            continue
+
                         from app.database import set_admin_takeover, add_muted_number
                         new_v = set_admin_takeover(sender_id=actual_cust_id, workspace_id=workspace_id, takeover_by="page_admin_echo", takeover_reason="human_admin_message")
                         add_muted_number(actual_cust_id)

@@ -41,11 +41,31 @@ import threading
 # Key: f"{workspace_id}:{norm_to}" -> {"body": norm_body, "time": timestamp, "message_id": msg_id}
 _RECENT_OUTBOUND_CACHE: dict = {}
 _OUTBOUND_CACHE_LOCK = threading.Lock()
+_RECENT_WA_AI_SEND_TS: dict = {}
+_OUTBOUND_AI_WAMIDS_MEM: set = set()
+
+
+def _track_ai_wa_outbound(norm_to: str, msg_id: str = "", workspace_id: int = 1, phone_id: str = ""):
+    with _OUTBOUND_CACHE_LOCK:
+        if norm_to:
+            _RECENT_WA_AI_SEND_TS[norm_to] = time.time()
+        if msg_id:
+            _OUTBOUND_AI_WAMIDS_MEM.add(msg_id)
+            if len(_OUTBOUND_AI_WAMIDS_MEM) > 3000:
+                _OUTBOUND_AI_WAMIDS_MEM.pop()
+    if msg_id:
+        try:
+            record_outbound_ai_message("whatsapp", msg_id, workspace_id=workspace_id or 1, page_id_or_phone_id=phone_id)
+        except Exception:
+            pass
+
 
 def clear_recent_outbound_cache():
     """Clears the recent outbound message cache (useful for testing)."""
     with _OUTBOUND_CACHE_LOCK:
         _RECENT_OUTBOUND_CACHE.clear()
+        _RECENT_WA_AI_SEND_TS.clear()
+        _OUTBOUND_AI_WAMIDS_MEM.clear()
 
 def mask_phone_number(raw_phone: str) -> str:
     """Masks a phone number for secure logging (e.g. 88018****4097)."""
@@ -517,8 +537,7 @@ def send_whatsapp_message_detailed(to_number: str, message_text: str, phone_id: 
                 try:
                     resp_json = r.json()
                     msg_id = resp_json.get("messages", [{}])[0].get("id", "")
-                    if msg_id:
-                        record_outbound_ai_message("whatsapp", msg_id, workspace_id=workspace_id or 1, page_id_or_phone_id=cur_phone_id)
+                    _track_ai_wa_outbound(norm_to, msg_id, workspace_id=workspace_id or 1, phone_id=cur_phone_id)
                 except Exception:
                     msg_id = ""
 
@@ -726,8 +745,7 @@ def send_whatsapp_image_detailed(to_number: str, image_url: str, caption: str = 
                                 try:
                                     resp_data = r_media.json()
                                     msg_id = resp_data.get("messages", [{}])[0].get("id", "")
-                                    if msg_id:
-                                        record_outbound_ai_message("whatsapp", msg_id, workspace_id=workspace_id or 1, page_id_or_phone_id=cur_phone_id)
+                                    _track_ai_wa_outbound(norm_to, msg_id, workspace_id=workspace_id or 1, phone_id=cur_phone_id)
                                 except Exception:
                                     msg_id = ""
                                 print(f"[WhatsApp Send] Image Direct Binary Upload SUCCESS: workspace_id={workspace_id or 1} phone_id={cur_phone_id} media_id={media_id} message_id={msg_id} recipient={masked_rec}")
@@ -745,8 +763,7 @@ def send_whatsapp_image_detailed(to_number: str, image_url: str, caption: str = 
                 try:
                     resp_data = r.json()
                     msg_id = resp_data.get("messages", [{}])[0].get("id", "")
-                    if msg_id:
-                        record_outbound_ai_message("whatsapp", msg_id, workspace_id=workspace_id or 1, page_id_or_phone_id=cur_phone_id)
+                    _track_ai_wa_outbound(norm_to, msg_id, workspace_id=workspace_id or 1, phone_id=cur_phone_id)
                 except Exception:
                     msg_id = ""
                 print(f"[WhatsApp Send] Image URL Link: workspace_id={workspace_id or 1} phone_number_id={cur_phone_id} recipient={masked_rec} message_id={msg_id} graph_api_version={settings.META_GRAPH_VERSION} status=success http_status={r.status_code}")
@@ -830,6 +847,11 @@ def send_whatsapp_audio(to_number: str, audio_url: str, phone_id: str = None, to
             r = requests.post(url, headers=headers, json=payload, timeout=20)
             status_ok = r.status_code in [200, 201]
             if status_ok:
+                try:
+                    msg_id = r.json().get("messages", [{}])[0].get("id", "")
+                except Exception:
+                    msg_id = ""
+                _track_ai_wa_outbound(norm_to, msg_id, workspace_id=workspace_id or 1, phone_id=cur_phone_id)
                 print(f"[WhatsApp Send] Audio: workspace_id={workspace_id or 1} phone_number_id={cur_phone_id} recipient={masked_rec} graph_api_version={settings.META_GRAPH_VERSION} token_source=explicit token_valid=true status=success http_status={r.status_code}")
                 return True
             else:
@@ -901,6 +923,11 @@ def send_whatsapp_video(to_number: str, video_url: str, caption: str = "", phone
             r = requests.post(url, headers=headers, json=payload, timeout=25)
             status_ok = r.status_code in [200, 201]
             if status_ok:
+                try:
+                    msg_id = r.json().get("messages", [{}])[0].get("id", "")
+                except Exception:
+                    msg_id = ""
+                _track_ai_wa_outbound(norm_to, msg_id, workspace_id=workspace_id or 1, phone_id=cur_phone_id)
                 print(f"[WhatsApp Send] Video: workspace_id={workspace_id or 1} phone_number_id={cur_phone_id} recipient={masked_rec} graph_api_version={settings.META_GRAPH_VERSION} token_source=explicit token_valid=true status=success http_status={r.status_code}")
                 return True
             else:
@@ -1097,6 +1124,9 @@ async def process_whatsapp_batch(batch: PendingBatch):
                 for img_path in item.get("urls", []):
                     if not img_path:
                         continue
+                    if not is_conversation_ai_active(sender_id=sender_phone, workspace_id=workspace_id):
+                        print(f"[WhatsApp Mid-Turn Guard]: Stopping media_sequence for {masked_sender} due to admin takeover.")
+                        return
                     img_res = send_whatsapp_image_detailed(
                         sender_phone, img_path,
                         phone_id=effective_phone_id, token=effective_token, page_id=page_id, workspace_id=workspace_id
@@ -1145,6 +1175,9 @@ async def process_whatsapp_batch(batch: PendingBatch):
             for img_path in matched_images:
                 if not img_path:
                     continue
+                if not is_conversation_ai_active(sender_id=sender_phone, workspace_id=workspace_id):
+                    print(f"[WhatsApp Mid-Turn Guard]: Stopping matched_images for {masked_sender} due to admin takeover.")
+                    return
                 img_res = send_whatsapp_image_detailed(
                     sender_phone, img_path,
                     phone_id=effective_phone_id, token=effective_token, page_id=page_id, workspace_id=workspace_id
@@ -1257,24 +1290,76 @@ async def handle_whatsapp_webhook_event(data: dict):
 
                 print(f"[WhatsApp Routing] matched_account_id={wa_account.get('id')} workspace_id={workspace_id} workspace={workspace_name}")
 
-                # 1. Process WhatsApp status callbacks (sent, delivered, read) for logging only - NEVER trigger takeover on status receipts!
+                # 1. Process WhatsApp status callbacks & Coexistence Business App Admin sends
                 statuses = value.get("statuses", [])
                 for st in statuses:
                     st_id = str(st.get("id", "")).strip()
-                    st_status = str(st.get("status", "")).strip()
+                    st_status = str(st.get("status", "")).strip().lower()
                     st_rec_raw = str(st.get("recipient_id", "")).strip()
                     st_rec_phone = normalize_whatsapp_phone_number(st_rec_raw)
+                    st_ts_raw = st.get("timestamp")
+                    st_ts = int(st_ts_raw) if (st_ts_raw and str(st_ts_raw).isdigit()) else 0
                     if st_rec_phone:
                         print(f"[WhatsApp Status] mid={st_id} recipient={mask_phone_number(st_rec_phone)} status={st_status}")
 
-                # Handle WhatsApp Business App Coexistence echoes (field: smb_message_echoes -> value.message_echoes)
-                message_echoes = value.get("message_echoes", [])
+                    # Coexistence Business App Admin Reply Detection via fresh outbound status:
+                    # When Admin replies directly from WhatsApp Business App on their phone, Meta emits
+                    # status='sent'/'delivered' with a brand-new wamid NOT sent by our Cloud API AI.
+                    is_fresh_status = st_ts > 0 and -60 <= (time.time() - st_ts) <= 180
+                    is_known_ai_mid = bool(st_id and (st_id in _OUTBOUND_AI_WAMIDS_MEM or is_outbound_ai_message("whatsapp", st_id)))
+                    is_business_app_wamid = ("HBgTQkQu" in st_id) or ("HBgUQkQu" in st_id)
+                    with _OUTBOUND_CACHE_LOCK:
+                        last_ai_ts = _RECENT_WA_AI_SEND_TS.get(st_rec_phone, 0.0)
+                    no_recent_ai_send = (time.time() - last_ai_ts) > 15.0
+
+                    if (
+                        st_rec_phone
+                        and not is_own_whatsapp_number(st_rec_phone)
+                        and st_status in ("sent", "delivered")
+                        and is_fresh_status
+                        and not is_known_ai_mid
+                        and (is_business_app_wamid or no_recent_ai_send)
+                        and is_conversation_ai_active(sender_id=st_rec_phone, workspace_id=workspace_id)
+                    ):
+                        new_v = set_admin_takeover(
+                            sender_id=st_rec_phone,
+                            workspace_id=workspace_id,
+                            takeover_by="human_admin_whatsapp_coexistence",
+                            takeover_reason="human_admin_message"
+                        )
+                        add_muted_number(st_rec_phone)
+                        record_conversation_message(
+                            "whatsapp", st_rec_phone, "Customer", "admin", "[Admin replied via WhatsApp Business App]",
+                            page_id=page_id, workspace_id=workspace_id, external_message_id=st_id,
+                            direction="OUTBOUND", sender_role="ADMIN"
+                        )
+                        message_debouncer.cancel_batch("whatsapp", workspace_id, st_rec_phone)
+                        try:
+                            from app.cloud_persistence import sync_workspace_training_to_cloud
+                            sync_workspace_training_to_cloud(int(workspace_id or 1))
+                        except Exception:
+                            pass
+                        print(f"[ADMIN_TAKEOVER_COEXISTENCE_STATUS] workspace_id={workspace_id} customer={mask_phone_number(st_rec_phone)} status={st_status} new_v={new_v} mid={st_id}")
+
+                # Handle WhatsApp Business App Coexistence echoes (field: smb_message_echoes)
+                field_name = str(change.get("field", "")).lower()
+                contacts = value.get("contacts", [])
+                message_echoes = list(value.get("message_echoes", []) or [])
+                if field_name == "smb_message_echoes" and not message_echoes and value.get("messages"):
+                    message_echoes = list(value.get("messages", []) or [])
                 for echo_msg in message_echoes:
                     echo_mid = str(echo_msg.get("id", "")).strip()
-                    if echo_mid and is_outbound_ai_message("whatsapp", echo_mid):
+                    if echo_mid and (echo_mid in _OUTBOUND_AI_WAMIDS_MEM or is_outbound_ai_message("whatsapp", echo_mid)):
                         print(f"[OUTBOUND_ECHO] ignored=true mid={echo_mid}")
                         continue
-                    raw_to = str(echo_msg.get("to") or echo_msg.get("recipient_id") or "").strip()
+                    raw_to = str(
+                        echo_msg.get("to")
+                        or echo_msg.get("recipient_id")
+                        or echo_msg.get("recipient")
+                        or echo_msg.get("chat_id")
+                        or (contacts[0].get("wa_id") if contacts else "")
+                        or ""
+                    ).strip()
                     cust_phone = normalize_whatsapp_phone_number(raw_to)
                     if cust_phone and not is_own_whatsapp_number(cust_phone):
                         admin_msg_text = (
@@ -1303,20 +1388,24 @@ async def handle_whatsapp_webhook_event(data: dict):
                         print(f"[ADMIN_TAKEOVER_COEXISTENCE] workspace_id={workspace_id} customer={mask_phone_number(cust_phone)} new_v={new_v} — AI permanently blocked until admin unblocks.")
 
                 # Drop WhatsApp status callbacks if no customer message entries are present
-                if not value.get("messages"):
+                if field_name == "smb_message_echoes" or not value.get("messages"):
                     if statuses:
                         print(f"[OUTBOUND_STATUS_WEBHOOK] processed=true status_count={len(statuses)}")
                     continue
 
                 messages = value.get("messages", [])
-                contacts = value.get("contacts", [])
-                
                 raw_customer_name = contacts[0].get("profile", {}).get("name", "") if contacts else ""
 
                 for msg in messages:
                     msg_id = str(msg.get("id", "")).strip()
-                    raw_from = str(msg.get("from", "")).strip() # E.164 phone e.g. 8801816504097
-                    sender_phone = normalize_whatsapp_phone_number(raw_from)
+                    raw_from = str(
+                        msg.get("from")
+                        or msg.get("from_user_id")
+                        or (contacts[0].get("wa_id") if contacts else "")
+                        or (contacts[0].get("user_id") if contacts else "")
+                        or ""
+                    ).strip() # E.164 phone or Meta BSUID
+                    sender_phone = normalize_whatsapp_phone_number(raw_from) or raw_from
                     masked_sender = mask_phone_number(sender_phone)
                     msg_type = msg.get("type")
                     msg_ts_raw = msg.get("timestamp")
