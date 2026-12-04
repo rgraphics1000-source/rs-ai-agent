@@ -29,7 +29,8 @@ from app.database import (
 from app.channels.omnichat import record_conversation_message, get_conversation_history
 from app.ai_agent.gemini_brain import (
     process_customer_message, detect_customer_gender_title,
-    has_customer_consented_or_requested_photos, extract_order_quantity_number
+    has_customer_consented_or_requested_photos, extract_order_quantity_number,
+    is_photo_refusal_message
 )
 
 GRAPH_API_URL = f"https://graph.facebook.com/{settings.META_GRAPH_VERSION}"
@@ -1085,7 +1086,7 @@ async def process_whatsapp_batch(batch: PendingBatch):
         )
     )
     combined_low = (combined_text or "").lower()
-    is_refusal = any(rk in combined_low for rk in ["না", "লাগবে না", "দরকার নেই", "দরকার নাই", "চাই না", "নেব না", "নিব না", "stop", "no"])
+    is_refusal = is_photo_refusal_message(combined_low)
     customer_consented = has_customer_consented_or_requested_photos(
         user_msg=combined_text,
         conversation_history=history
@@ -1099,7 +1100,7 @@ async def process_whatsapp_batch(batch: PendingBatch):
             ]) or (
                 any(item in combined_low for item in ["ফিতা", "কার্ড", "কভার", "আইডি", "রিবন", "ল্যানিয়ার্ড", "হোল্ডার"]) and
                 any(q in combined_low for q in ["কত", "কতো", "দাম", "রেট", "খরচ", "প্রাইস", "মূল্য", "কর"]) and
-                not any(p in combined_low for p in ["ছবি", "স্যাম্পল", "পিক", "ফটো", "পাঠান", "দেখান"])
+                not any(p in combined_low for p in ["ছবি", "স্যাম্পল", "পিক", "পিকচার", "ফটো", "নমুনা", "নমুনার", "ডিজাইন", "পাঠান", "দেখান"])
             )
         )
     )

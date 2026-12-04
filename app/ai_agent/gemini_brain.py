@@ -2175,11 +2175,13 @@ def evaluate_id_card_workflow(
             "response_source": "ready_package_permission_prompt"
         }
 
-    # Case C3: Initial General Sample Request ("স্যাম্পল দেখতে চাই" / "স্যাম্পল দিন" / "ছবি পাঠান" / "ছবি দেখান")
+    # Case C3: Initial General Sample Request ("স্যাম্পল দেখতে চাই" / "স্যাম্পল দিন" / "ছবি পাঠান" / "কাজের নমুনার পিক দিন")
     is_general_sample_request = any(k in msg for k in [
         "স্যাম্পল", "স্যাম্পল দেখান", "স্যাম্পল পাঠান", "স্যাম্পল দিন", "স্যাম্পল দেন", "স্যাম্পল দেখতে চাই",
         "ছবি দেখান", "ছবি পাঠান", "ছবি দিন", "ছবি দেন", "ছবি দেখাও", "ছবি পাঠাও", "ছবি দেখতে চাই",
-        "কাজের ছবি", "কাজের স্যাম্পল", "কাজ দেখতে চাই", "স্যাম্পল চাই"
+        "কাজের ছবি", "কাজের স্যাম্পল", "কাজ দেখতে চাই", "স্যাম্পল চাই",
+        "নমুনা", "নমুনার", "কাজের নমুনা", "পিক দিন", "পিক দেন", "পিক দেখান", "পিক পাঠান", "পিক দাও",
+        "পিকচার", "ফটো দিন", "ফটো দেন", "ফটো দেখান", "ফটো পাঠান"
     ]) and not any(k in msg for k in ["প্যাকেজ", "পেকেজ", "রেডি", "কার্ড", "ফিতা", "কভার", "দাম"])
 
     is_agreeing_to_initial_samples = bot_prompted_sample_permission and not bot_prompted_ready_packages and is_agreeing
@@ -2395,6 +2397,44 @@ def parse_requested_image_count(user_msg: str) -> Optional[int]:
 
     return None
 
+def is_photo_refusal_message(user_msg: str) -> bool:
+    """
+    Token-safe check for explicit refusal / negation.
+    Prevents Bengali substring false positives like 'না' inside 'নমুনার', 'বানাতে',
+    'আপনার', 'জানাবেন', or 'no' inside 'now'/'know'/'1No'.
+    Also avoids treating polite Bengali requests like 'ছবি দেন না' as refusals.
+    """
+    raw = re.sub(r'\[[^\]]*\]', '', (user_msg or "").strip().lower()).strip()
+    if not raw:
+        return False
+
+    norm = " ".join(re.sub(r'[\!\?.,:;\-_~`\'"()\[\]{}।/\\]+', ' ', raw).split())
+    if not norm:
+        return False
+
+    explicit_refusal_phrases = (
+        "লাগবে না", "আর লাগবে না", "ছবি লাগবে না", "ফটো লাগবে না", "স্যাম্পল লাগবে না", "প্যাকেজ লাগবে না",
+        "দরকার নেই", "দরকার নাই", "চাচ্ছি না", "চাই না", "নেব না", "নিব না",
+        "বানাব না", "বানাবো না", "করব না", "করবো না", "না থাক", "পাঠাতে হবে না", "পাঠাবেন না", "দিতে হবে না",
+        "don't send", "dont send", "do not send", "no need", "not interested"
+    )
+    padded = f" {norm} "
+    if any(f" {p} " in padded or p in norm for p in explicit_refusal_phrases):
+        return True
+
+    has_photo_request = any(pt in norm for pt in (
+        "ছবি", "স্যাম্পল", "সাম্পল", "পিক", "পিকচার", "ফটো", "নমুনা", "নমুনার", "ডিজাইন",
+        "প্যাকেজ", "দেখান", "পাঠান", "দিন", "দেন", "দাও", "দেখি", "আসেনি", "পাইনি",
+        "photo", "pic", "picture", "sample", "image", "send", "show"
+    ))
+    tokens = norm.split()
+    if not has_photo_request and any(tok in ("না", "থাক", "stop", "no") for tok in tokens):
+        return True
+    if len(tokens) == 1 and tokens[0] in ("না", "থাক", "stop", "no"):
+        return True
+    return False
+
+
 def has_customer_consented_or_requested_photos(user_msg: str, conversation_history: list = None) -> bool:
     """
     Strict Customer Consent & Request Verifier for Outbound Photos/Images.
@@ -2425,14 +2465,8 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
             return False
 
     # 1. Check for negative intent / refusal (Always Highest Priority)
-    refusal_keywords = [
-        "লাগবে না", "আর লাগবে না", "না", "ছবি লাগবে না", "ফটো লাগবে না", "স্যাম্পল লাগবে না",
-        "দরকার নেই", "দরকার নাই", "চাই না", "নেব না", "নিব না", "বানাব না", "বানাবো না",
-        "করব না", "করবো না", "না থাক", "থাক", "stop", "no", "don't send", "dont send"
-    ]
-    for rk in refusal_keywords:
-        if rk == msg or msg.startswith(rk + " ") or msg.endswith(" " + rk) or f" {rk} " in f" {msg} ":
-            return False
+    if is_photo_refusal_message(msg):
+        return False
 
     # 2. Standalone phone numbers or price inquiries without photo keywords are NOT consent
     cleaned_digits = re.sub(r'\D', '', msg)
@@ -2574,8 +2608,7 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
     b_reply_low = (bot_reply or "").lower()
     msg = (user_msg or "").strip().lower()
     has_consent = has_customer_consented_or_requested_photos(user_msg=user_msg, conversation_history=conversation_history)
-    is_refusal = any(rk in msg for rk in ["না", "লাগবে না", "দরকার নেই", "দরকার নাই", "চাই না", "নেব না", "নিব না", "stop", "no"])
-    if is_refusal:
+    if is_photo_refusal_message(msg):
         return []
 
     is_voice_user_msg = ("ভয়েস" in msg or "ভয়েস" in msg or not msg)
@@ -2911,7 +2944,7 @@ def generate_smart_fallback_reply(user_msg: str, customer_name: str = "", worksp
     inside_fee = int(float(config.get("delivery_inside_dhaka", 80.0)))
     outside_fee = int(float(config.get("delivery_outside_dhaka", 130.0)))
 
-    if any(k in msg for k in ["লাগবে না", "আর লাগবে না", "না", "stop", "no"]):
+    if is_photo_refusal_message(msg):
         return f"জি {honorific}, ঠিক আছে। আপনার আর কোনো তথ্য বা অর্ডার সংক্রান্ত সহযোগিতা প্রয়োজন হলে জানাবেন প্লিজ।"
     
     if any(k in msg for k in ["ডেলিভারি", "কুরিয়ার", "delivery"]):
@@ -3375,7 +3408,7 @@ async def process_customer_message(
             conversation_history=conversation_history
         )
         msg_low_p = (message_text or "").lower()
-        is_refusal = any(rk in msg_low_p for rk in ["না", "লাগবে না", "দরকার নেই", "দরকার নাই", "চাই না", "নেব না", "নিব না", "stop", "no"])
+        is_refusal = is_photo_refusal_message(msg_low_p)
         is_voice_turn = bool(audio_bytes)
         is_pure_price_or_qty = (
             not customer_has_consented and not is_voice_turn and (

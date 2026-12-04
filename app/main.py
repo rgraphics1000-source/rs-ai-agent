@@ -1102,11 +1102,12 @@ async def api_admin_send_media(
         raise HTTPException(status_code=400, detail="Image file or image_data_url is required")
 
     if "what" in eff_channel:
-        send_ok = send_whatsapp_image(eff_sender, rel_url, caption=(caption or ""), page_id=eff_page_id)
+        send_ok = send_whatsapp_image(eff_sender, rel_url, caption=(caption or ""), page_id=eff_page_id, workspace_id=eff_ws_id)
     elif "face" in eff_channel or "mess" in eff_channel:
         send_ok = send_fb_media_message(eff_sender, "image", rel_url, page_id=eff_page_id, workspace_id=eff_ws_id)
     else:
         send_ok = True
+    print(f"[Inbox Send Media] channel={eff_channel} cid={cid} ws={eff_ws_id} ok={send_ok} url={rel_url}")
 
     if not send_ok:
         conn.close()
