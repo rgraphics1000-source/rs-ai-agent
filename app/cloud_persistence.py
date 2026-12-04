@@ -5,10 +5,15 @@ import hashlib
 import threading
 from pathlib import Path
 from typing import Optional
+from collections import deque
 from datetime import datetime, timezone
 import requests
 from app.config import settings
 from app.database import get_db_connection
+
+_OUTBOUND_CLOUD_LOCK = threading.Lock()
+_OUTBOUND_CLOUD_MIDS = deque(maxlen=250)
+_OUTBOUND_CLOUD_SYNC_PENDING = False
 
 FIRESTORE_PROJECT = os.getenv("FIREBASE_PROJECT_ID", "nikash-app")
 FIRESTORE_API_KEY = os.getenv("FIREBASE_API_KEY", "AIzaSyDOPVHBkn08r5dfQfykwZGOPdfLVRowaIE")
@@ -363,3 +368,63 @@ def restore_workspace_training_from_cloud(workspace_id: int = 1):
                 conn.close()
             except Exception:
                 pass
+
+    # Also restore recent AI outbound message IDs so Render restarts never confuse AI's own replies with human admin replies
+    try:
+        outbound_doc = _fs_get_doc(f"ai_outbound_cache_ws_{ws_id}")
+        mids_raw = outbound_doc.get("mids_json", "")
+        if mids_raw:
+            items = json.loads(mids_raw)
+            if isinstance(items, list) and items:
+                conn_m = get_db_connection()
+                try:
+                    cur_m = conn_m.cursor()
+                    with _OUTBOUND_CLOUD_LOCK:
+                        for it in items[-250:]:
+                            ch = str(it.get("c") or "facebook")
+                            mid = str(it.get("id") or "").strip()
+                            if mid:
+                                cur_m.execute("""
+                                    INSERT OR IGNORE INTO processed_webhook_events (channel, event_id, workspace_id, direction, sender_role)
+                                    VALUES (?, ?, ?, 'OUTBOUND', 'AI')
+                                """, (ch, mid, ws_id))
+                                if not any(x.get("id") == mid for x in _OUTBOUND_CLOUD_MIDS):
+                                    _OUTBOUND_CLOUD_MIDS.append({"c": ch, "id": mid})
+                    conn_m.commit()
+                    print(f"[CloudPersistence] Restored {len(items)} outbound AI message IDs for workspace {ws_id}.")
+                finally:
+                    conn_m.close()
+    except Exception as e:
+        print(f"[CloudPersistence Outbound Cache Warning]: {e}")
+
+
+def record_outbound_ai_to_cloud(channel: str, message_id: str, workspace_id: int = 1):
+    """Persists recent AI-sent message IDs in Firestore asynchronously (debounced 2s) across ephemeral Render restarts."""
+    if os.getenv("PYTEST_CURRENT_TEST") or not message_id:
+        return
+    clean_mid = str(message_id).strip()
+    clean_ch = str(channel or "facebook").strip().lower()
+    ws_id = int(workspace_id or 1)
+
+    with _OUTBOUND_CLOUD_LOCK:
+        if any(x.get("id") == clean_mid for x in _OUTBOUND_CLOUD_MIDS):
+            return
+        _OUTBOUND_CLOUD_MIDS.append({"c": clean_ch, "id": clean_mid})
+        global _OUTBOUND_CLOUD_SYNC_PENDING
+        if _OUTBOUND_CLOUD_SYNC_PENDING:
+            return
+        _OUTBOUND_CLOUD_SYNC_PENDING = True
+
+    def _flush():
+        global _OUTBOUND_CLOUD_SYNC_PENDING
+        import time as _t
+        _t.sleep(2.0)
+        with _OUTBOUND_CLOUD_LOCK:
+            snapshot = list(_OUTBOUND_CLOUD_MIDS)
+            _OUTBOUND_CLOUD_SYNC_PENDING = False
+        _fs_set_doc(f"ai_outbound_cache_ws_{ws_id}", {
+            "mids_json": json.dumps(snapshot, ensure_ascii=False),
+            "updatedAt": datetime.now(timezone.utc).isoformat()
+        })
+
+    threading.Thread(target=_flush, daemon=True).start()

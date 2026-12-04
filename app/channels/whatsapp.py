@@ -57,6 +57,8 @@ def _track_ai_wa_outbound(norm_to: str, msg_id: str = "", workspace_id: int = 1,
     if msg_id:
         try:
             record_outbound_ai_message("whatsapp", msg_id, workspace_id=workspace_id or 1, page_id_or_phone_id=phone_id)
+            from app.cloud_persistence import record_outbound_ai_to_cloud
+            record_outbound_ai_to_cloud("whatsapp", msg_id, workspace_id=workspace_id or 1)
         except Exception:
             pass
 

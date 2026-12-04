@@ -259,6 +259,11 @@ def send_fb_text_message(recipient_id: str, text: str, page_token: str = None, p
                 out_mid = r.json().get("message_id")
                 if out_mid:
                     record_outbound_ai_message("facebook", out_mid, workspace_id=1, page_id_or_phone_id=page_id)
+                    try:
+                        from app.cloud_persistence import record_outbound_ai_to_cloud
+                        record_outbound_ai_to_cloud("facebook", out_mid, workspace_id=1)
+                    except Exception:
+                        pass
             except Exception:
                 out_mid = ""
 
@@ -410,6 +415,8 @@ def send_fb_media_message_detailed(
                 if msg_id:
                     try:
                         record_outbound_ai_message("facebook", msg_id, workspace_id=workspace_id, page_id_or_phone_id=eff_page_id)
+                        from app.cloud_persistence import record_outbound_ai_to_cloud
+                        record_outbound_ai_to_cloud("facebook", msg_id, workspace_id=workspace_id)
                     except Exception:
                         pass
                 print(f"[Facebook Media Delivery SUCCESS] workspace_id={workspace_id} recipient={masked_rec} media={filename} http_status=200 message_id={msg_id} attachment_id={att_id}")
@@ -448,6 +455,8 @@ def send_fb_media_message_detailed(
             if msg_id:
                 try:
                     record_outbound_ai_message("facebook", msg_id, workspace_id=workspace_id, page_id_or_phone_id=eff_page_id)
+                    from app.cloud_persistence import record_outbound_ai_to_cloud
+                    record_outbound_ai_to_cloud("facebook", msg_id, workspace_id=workspace_id)
                 except Exception:
                     pass
             print(f"[Facebook Media Delivery SUCCESS] workspace_id={workspace_id} recipient={masked_rec} media={filename} http_status=200 message_id={msg_id} attachment_id={att_id}")
@@ -907,6 +916,33 @@ def is_automated_page_greeting_or_system_message(text: str) -> bool:
     return any(p in low for p in auto_phrases)
 
 
+def is_known_bot_ai_phrase(text: str) -> bool:
+    """
+    Matches unambiguous Nikash AI bot-generated templates so an ephemeral Render restart
+    cannot mistake the AI's own previous Messenger reply for a human admin message.
+    """
+    low = " ".join(str(text or "").split()).lower().strip()
+    if not low:
+        return False
+    if low in ("স্যার।", "জি স্যার,।", "জি স্যার।", "ম্যাম।", "জি ম্যাম,।"):
+        return True
+    bot_markers = (
+        "আমাদের জাপানি মেশিনে uv",
+        "সব মিলিয়ে আপনি মোট কত পিস",
+        "প্যাকেজের নির্ধারিত রেগুলার পাইকারি",
+        "নিচে আমাদের তৈরি করা প্রিমিয়াম",
+        "নিচে আমাদের আকর্ষণীয় রেডি প্যাকেজ",
+        "আমাদের কাজের কোয়ালিটি ও সম্মানিত কাস্টমারদের রিভিউ",
+        "এগুলো আমাদের কার্ড, আমাদের তৈরি করা কার্ড",
+        "এগুলো আমাদের প্রিন্ট করা ফিতা",
+        "আমি কি আমাদের কার্ড, ফিতা ও কভারের স্যাম্পল ছবিগুলো পাঠাবো",
+        "আমি কি আমাদের রেডি প্যাকেজগুলোর ছবি ও বিস্তারিত পাঠাবো",
+        "আপনার প্রতিষ্ঠানের জন্য কত পিস আইডি কার্ড বানাবেন",
+        "আরএস গ্রাফিক্সে আপনাকে স্বাগতম",
+    )
+    return any(bm in low for bm in bot_markers)
+
+
 def detect_facebook_human_admin_reply_via_graph(
     sender_id: str,
     page_id: str,
@@ -1031,7 +1067,7 @@ def detect_facebook_human_admin_reply_via_graph(
         if g_mid and is_outbound_ai_message("facebook", g_mid):
             continue
 
-        if g_text and is_automated_page_greeting_or_system_message(g_text):
+        if g_text and (is_automated_page_greeting_or_system_message(g_text) or is_known_bot_ai_phrase(g_text)):
             continue
 
         g_text_norm = " ".join(g_text.split()).lower()
