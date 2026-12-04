@@ -2064,22 +2064,7 @@ def evaluate_id_card_workflow(
             "response_source": "id_card_quantity_permission_prompt"
         }
 
-    agreement_keywords = [
-        "হ্যাঁ", "হ্যা", "জি", "জী", "হুম", "হুমম", "পাঠান", "দেখান", "দিন", "দেন", "পাঠাও", "দেখাও", 
-        "আচ্ছা দিন", "আচ্ছা পাঠান", "আচ্ছা দেন", "আচ্ছা", "দিতে পারেন", "পাঠাতে পারেন", 
-        "পাঠিয়ে দিন", "পাঠিয়ে দেন", "পাঠিয়ে দাও", "পাঠিয়ে দিন", "পাঠিয়ে দেন",
-        "হুম পাঠান", "জি পাঠান", "জী পাঠান", "জি দিন", "জী দিন", "জি দেন", "জী দেন", "জি দেখান", "জী দেখান",
-        "জি স্যার", "জী স্যার", "জি ভাই", "জী ভাই", "জি ভাইয়া", "জী ভাইয়া", "জি ভাইয়া",
-        "হ্যাঁ দিন", "হ্যাঁ পাঠান", "হ্যা পাঠান", "হ্যা দিন", "হ্যাঁ দেন", "হ্যাঁ দেখান",
-        "ঠিক আছে", "ঠিক আছে পাঠান", "ঠিক আছে দিন", "হ্যাঁ ঠিক আছে", "হ্যাঁ ঠিক আছে পাঠান",
-        "দিলে ভালো হয়", "দিলে ভালো", "দেখতে চাই", "ভালো", "সুন্দর", "অনেক সুন্দর",
-        "ভালো লাগলো", "ভালো লাগছে", "পছন্দ হয়েছে", "পছন্দ হইছে",
-        "অবশ্যই", "অবশ্যই দিন", "অবশ্যই পাঠান", "অবশ্যই দেন", "অবশ্যই দেখান",
-        "আগে দেখি", "দেখি", "একটু দেখি", "দেখি কেমন", "আগে দেখি কেমন", "আগে দেখান", "আগে পাঠান", "আগে দেখতে চাই",
-        "দেখব", "দেখবো", "দেখতে দিন", "দেখতে দেন", "আগে ছবি দেখি", "আগে স্যাম্পল দেখি",
-        "yes", "sure", "ok", "okay", "send", "show", "ha", "ji", "achha"
-    ]
-    is_agreeing = any(k == msg or k == clean_msg or msg.startswith(k + " ") or msg.endswith(" " + k) or f" {k} " in f" {msg} " or f" {k} " in f" {clean_msg} " for k in agreement_keywords)
+    is_agreeing = is_affirmative_agreement(msg)
 
     # Case C1: Ready Packages Request or Agreement after permission prompt OR after component samples were sent
     user_actual_msg = re.sub(r'\[কাস্টমার পূর্ববর্তী.*?\]', '', msg).strip()
@@ -2397,6 +2382,49 @@ def parse_requested_image_count(user_msg: str) -> Optional[int]:
 
     return None
 
+_AFFIRMATIVE_AGREEMENT_KEYWORDS = (
+    "হ্যাঁ", "হ্যা", "জি", "জী", "হুম", "হুমম", "পাঠান", "দেখান", "দিন", "দেন", "দাও", "দেও", "পাঠাও", "দেখাও",
+    "ঠিক আছে", "ঠিক আছে পাঠান", "ঠিক আছে দিন", "ঠিক আছে দেন", "ঠিক আছে দাও", "ঠিক আছে দেখান",
+    "হ্যাঁ ঠিক আছে", "হ্যাঁ ঠিক আছে পাঠান",
+    "আচ্ছা দিন", "আচ্ছা পাঠান", "আচ্ছা দেন", "আচ্ছা দেখান", "আচ্ছা", "দিতে পারেন", "পাঠাতে পারেন",
+    "পাঠিয়ে দিন", "পাঠিয়ে দেন", "পাঠিয়ে দাও", "পাঠিয়ে দিন", "পাঠিয়ে দেন", "পাঠিয়ে দাও",
+    "হুম পাঠান", "হুম দিন", "হুম দেন", "হুম দেখান", "জি পাঠান", "জী পাঠান", "জি দিন", "জী দিন",
+    "জি দেন", "জী দেন", "জি দেখান", "জী দেখান",
+    "জি স্যার", "জী স্যার", "জি ভাই", "জী ভাই", "জি ভাইয়া", "জী ভাইয়া", "জি ভাইয়া",
+    "হ্যাঁ দিন", "হ্যাঁ পাঠান", "হ্যা পাঠান", "হ্যা দিন", "হ্যাঁ দেন", "হ্যাঁ দেখান",
+    "দিলে ভালো হয়", "দিলে ভালো", "দেখতে চাই", "ভালো", "সুন্দর", "অনেক সুন্দর",
+    "ভালো লাগলো", "ভালো লাগছে", "পছন্দ হয়েছে", "পছন্দ হইছে",
+    "অবশ্যই", "অবশ্যই দিন", "অবশ্যই পাঠান", "অবশ্যই দেন", "অবশ্যই দেখান", "অবশ্যই পাঠান প্লিজ",
+    "আগে দেখি", "দেখি", "একটু দেখি", "দেখি কেমন", "আগে দেখি কেমন", "আগে দেখান", "আগে পাঠান", "আগে দেখতে চাই",
+    "দেখব", "দেখবো", "দেখতে দিন", "দেখতে দেন", "আগে ছবি দেখি", "আগে স্যাম্পল দেখি", "একটু দেখতে চাই",
+    "সেন্ড করুন", "সেন্ড করেন", "পাঠান প্লিজ", "দিন প্লিজ", "দেখান প্লিজ",
+    "yes", "sure", "ok", "okay", "okey", "oky", "send", "show", "yep", "yeah", "yup", "please", "pls",
+    "ha", "haa", "hae", "hy", "hm", "hmm", "hmmm",
+    "ji", "jee", "je", "gi", "gea", "ji sir", "jee sir", "ji vai", "jee vai",
+    "ji pathan", "jee pathan", "ji din", "jee din", "ji den", "jee den",
+    "pathan", "pathao", "dekhan", "dekhao", "den", "din", "dao",
+    "achha", "accha", "acha", "assha", "thik ache", "thk ase"
+)
+
+
+def is_affirmative_agreement(user_msg: str) -> bool:
+    """Checks Bengali, Banglish (e.g. 'Jee', 'Ji', 'Ha', 'Pathan'), and English affirmative replies."""
+    raw = re.sub(r'\[[^\]]*\]', '', (user_msg or "").strip().lower()).strip()
+    if not raw:
+        return False
+    clean = " ".join(re.sub(r'[\!\?.,:;\-_~`\'"()\[\]{}।/\\]+', ' ', raw).split())
+    if not clean:
+        return False
+    padded_raw = f" {raw} "
+    padded_clean = f" {clean} "
+    return any(
+        ak == raw or ak == clean
+        or f" {ak} " in padded_raw
+        or f" {ak} " in padded_clean
+        for ak in _AFFIRMATIVE_AGREEMENT_KEYWORDS
+    )
+
+
 def is_photo_refusal_message(user_msg: str) -> bool:
     """
     Token-safe check for explicit refusal / negation.
@@ -2561,27 +2589,16 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
             return True
 
     # 4. Check affirmative agreement following agent's photo offer
-    agreement_keywords = [
-        "হ্যাঁ", "হ্যা", "জি", "জী", "হুম", "হুমম", "পাঠান", "দেখান", "দিন", "দেন", "দাও", "দেও", "পাঠাও", "দেখাও",
-        "ঠিক আছে", "ঠিক আছে পাঠান", "ঠিক আছে দিন", "ঠিক আছে দেন", "ঠিক আছে দাও", "ঠিক আছে দেখান",
-        "আচ্ছা দিন", "আচ্ছা পাঠান", "আচ্ছা দেন", "আচ্ছা দেখান", "আচ্ছা", "দিতে পারেন", "পাঠাতে পারেন",
-        "পাঠিয়ে দিন", "পাঠিয়ে দেন", "পাঠিয়ে দাও", "পাঠিয়ে দিন", "পাঠিয়ে দেন", "পাঠিয়ে দাও",
-        "হুম পাঠান", "হুম দিন", "হুম দেন", "হুম দেখান", "জি পাঠান", "জী পাঠান", "জি দিন", "জী দিন", "জি দেন", "জী দেন", "জি দেখান", "জী দেখান",
-        "জি স্যার", "জী স্যার", "জি ভাই", "জী ভাই", "জি ভাইয়া", "জী ভাইয়া", "জি ভাইয়া",
-        "হ্যাঁ দিন", "হ্যাঁ পাঠান", "হ্যা পাঠান", "হ্যা দিন", "হ্যাঁ দেন", "হ্যাঁ দেখান",
-        "দিলে ভালো হয়", "দিলে ভালো", "দেখতে চাই", "yes", "sure", "ok", "okay", "send", "show",
-        "অবশ্যই", "অবশ্যই দিন", "অবশ্যই পাঠান", "অবশ্যই দেন", "অবশ্যই দেখান", "অবশ্যই পাঠান প্লিজ",
-        "আগে দেখি", "দেখি", "একটু দেখি", "দেখি কেমন", "আগে দেখি কেমন", "আগে দেখান", "আগে পাঠান", "আগে দেখতে চাই",
-        "দেখব", "দেখবো", "দেখতে দিন", "দেখতে দেন", "আগে ছবি দেখি", "আগে স্যাম্পল দেখি", "একটু দেখতে চাই",
-        "ha", "ji", "achha", "yep", "yeah", "সেন্ড করুন", "সেন্ড করেন", "পাঠান প্লিজ", "দিন প্লিজ", "দেখান প্লিজ"
-    ]
-    is_agreeing = any(ak == msg or ak == clean_msg_c or msg.startswith(ak + " ") or msg.endswith(" " + ak) or f" {ak} " in f" {msg} " or f" {ak} " in f" {clean_msg_c} " for ak in agreement_keywords)
+    is_agreeing = is_affirmative_agreement(msg)
 
     if is_agreeing and conversation_history:
-        # Check the last bot turn to ensure agreement is responding to an actual photo offer
-        for h in reversed(conversation_history[-4:]):
+        # Check up to the last 3 bot turns (in case a short intermediate reply appeared)
+        bot_turns_checked = 0
+        for h in reversed(conversation_history[-8:]):
             role = str(h.get("sender_role") or h.get("sender") or h.get("sender_type") or h.get("role") or "").lower()
             if role in ("bot", "assistant", "ai", "seller"):
+                if h.get("media_url") or h.get("image_url"):
+                    break
                 b_text = str(h.get("content") or h.get("text") or "").lower()
                 if any(p in b_text for p in [
                     "স্যাম্পল ছবিগুলো পাঠাবো", "ছবিগুলো পাঠাবো", "স্যাম্পল পাঠাবো", "স্যাম্পল দেব", "ছবি পাঠাব",
@@ -2595,7 +2612,9 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
                     any(q in b_text for q in ["পাঠাব", "পাঠাবো", "পাঠাতে", "দেখাব", "দেখাবো", "দেখতে", "দেব", "দেবো", "দিতে", "চাই", "চাচ্ছেন", "চান", "দিব", "দিবো", "পাঠাই", "দেখাই", "?"])
                 ):
                     return True
-                break
+                bot_turns_checked += 1
+                if bot_turns_checked >= 3:
+                    break
 
     return False
 
@@ -3504,6 +3523,10 @@ async def process_customer_message(
             clean_reply = re.sub(r'আমি\s+কি\s+ছবি\s+পাঠাতে\s+পারি\??', '', clean_reply, flags=re.IGNORECASE)
 
         clean_reply = re.sub(r'\n{3,}', '\n\n', clean_reply).strip()
+        # Prevent regex stripping from ever producing broken one-word stubs like "স্যার।" or "জি স্যার,।"
+        substantive = re.sub(r'(?:জি|জী|স্যার|ম্যাম|অবশ্যই|[\s,।.!?]+)', '', clean_reply).strip()
+        if not matched_images and len(substantive) < 4:
+            clean_reply = generate_smart_fallback_reply(message_text, customer_name=customer_name, workspace_id=ws_id, page_id=page_id)
 
         # Clean any lingering ভাইয়া / আপু with correct honorific (স্যার / ম্যাম)
         honorific = detect_customer_gender_title(customer_name)
