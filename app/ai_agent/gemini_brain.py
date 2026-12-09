@@ -11,7 +11,8 @@ from app.config import settings
 from app.database import (
     get_db_connection, get_setting, set_setting, get_all_settings, 
     get_active_training_rules, get_saved_media,
-    get_conversation_order_quantity, set_conversation_order_quantity
+    get_conversation_order_quantity, set_conversation_order_quantity,
+    clear_conversation_order_quantity
 )
 from app.ai_agent.voice_engine import generate_bangla_voice
 from app.ai_agent.order_engine import extract_phone_number, create_order
@@ -277,12 +278,12 @@ def build_system_instruction(customer_name: str = "", workspace_id: int = 1, pag
       - কোনো ভয়েস নোট পাঠাবে না (ভয়েস দেওয়া যাবে না)।
       - টেক্সটে সরাসরি বলবে: "আমাদের প্রতি প্যাকেজে প্যাকেজের সাথে আরো ১০ টাকা করে বৃদ্ধি হবে। যেহেতু আমাদের এই প্যাকেজগুলোর যে রেট দেওয়া আছে এটা ১০০ প্লাস অর্ডারের ক্ষেত্রে প্রযোজ্য। আপনাদের যেহেতু ১০০ এর অনেক কম যার কারণে আপনাদের প্রতি প্যাকেজে ১০ টাকা করে বেশি দিলে আমরা আপনাদের কাজটা করতে পারবো।"
       - রেট হবে: প্রতিটি প্যাকেজের মূল্যের সাথে প্রতি পিসে ১০ টাকা বাড়িয়ে (Regular Rate + ১০৳/পিস)।
-   খ) ৫০ থেকে ৭৯ পিস (৫০-৬০ পিস):
-      - কোনো ভয়েস নোট পাঠাবে না (ভয়েস দেওয়া যাবে না)।
-      - প্যাকেজের ছবিতে উল্লেখিত ফিক্সড রেগুলার রেট বলবে (কোনো ছাড় বা বৃদ্ধি নয়)।
+   খ) ৫০ থেকে ৯৯ পিস (১০০ এর কম):
+      - কোনো ভয়েস নোট পাঠাবে না (ভয়েস দেওয়া যাবে না; ভয়েস শুধুমাত্র ১০০ বা ১০০+ পিসের ক্ষেত্রে যাবে)।
+      - ৫০–৭৯ পিসের ক্ষেত্রে প্যাকেজের ছবিতে উল্লেখিত ফিক্সড রেগুলার রেট বলবে (কোনো ছাড় বা বৃদ্ধি নয়)।
       - কাস্টমার দামাদামি বা ছাড় চাইলে বলবে: "জি {honorific}, ৫০-৮০ পিসের ক্ষেত্রে এটি আমাদের একদম ফিক্সড রেগুলার রেট। এর চেয়ে কমাতে আমাদের মূল ওনার স্যারের অনুমোদনের প্রয়োজন হবে।"
-   গ) ৮০-৯০ পিস অথবা ১০০+ পিস:
-      - প্যাকেজের ছবি পাঠানোর পর আমাদের স্পেশাল অফার ভয়েস বার্তাটি (PTT-20260119-WA0105.mp3) পাঠাবে।
+   গ) ১০০ পিস অথবা ১০০+ পিস:
+      - প্যাকেজের ছবি পাঠানোর পর আমাদের স্পেশাল অফার ভয়েস বার্তাটি (PTT-20260119-WA0105.mp3) পাঠাবে। (১০০ এর কম অর্ডারে কখনোই এই ভয়েস পাঠাবে না)।
       - ⚠️ ছাড় ও দামাদামির কঠোর নিয়ম (Never Give Discount Upfront - Negotiate Step-by-Step):
         • শুরুতে সবসময় প্যাকেজের নির্ধারিত রেগুলার রেট বলতে হবে। শুরুতেই বা প্রথমে নিজে থেকে কোনো ছাড়ের রেট বা ডিসকাউন্ট বলা যাবে না।
         • কাস্টমার যদি দামাদামি করে বা কিছু কমানোর অনুরোধ করে, তখন ধাপে ধাপে দাম কমাতে হবে:
@@ -377,7 +378,7 @@ def build_system_instruction(customer_name: str = "", workspace_id: int = 1, pag
      • এবং সাথে সাথে 'কার্ড ও ফিতা এর কোয়ালিটি কেমন হবে' ভয়েস ক্লিপটি (`/static/uploads/media/id_card_and_fita_quality.aac`) কাস্টমারকে পাঠিয়ে দেবে।
    - কাস্টমার গুগল ফর্মে কীভাবে তথ্য ও ছবি আপলোড করতে হয় জানতে চাইলে "Google Form পূরণ করার ভিডিও" (Video 1: `/static/uploads/media/google_form_submission_guide.mp4`) দেবে।
    - তথ্য সংশোধন করতে চাইলে "তথ্য সংশোধনের ভিডিও" (Video 2: `/static/uploads/media/google_form_edit_correction_guide.mp4`) দেবে।
-   - প্যাকেজের ছবি পাঠানোর পর ৮০+ পিস অর্ডারে স্পেশাল অফার ভয়েস ক্লিপ (`/static/uploads/voice/PTT-20260119-WA0105.mp3`) দেবে।
+   - প্যাকেজের ছবি পাঠানোর পর শুধুমাত্র ১০০ বা ১০০+ পিস অর্ডারে স্পেশাল অফার ভয়েস ক্লিপ (`/static/uploads/voice/PTT-20260119-WA0105.mp3`) দেবে (১০০ এর কম অর্ডারে কখনোই ভয়েস দেবে না)।
 
 ৯. ভয়েস মেসেজের সরাসরি উত্তর দেওয়ার কঠোর নিয়ম:
    - কাস্টমার ভয়েস মেসেজ পাঠালে অডিওটি মনোযোগ দিয়ে শুনে কাস্টমার যা জানতে চেয়েছেন তার সরাসরি ও তাৎক্ষণিক উত্তর দেবে। কখনোই বলবে না: 'টাইপ করে দিন' বা 'ভয়েস পেয়েছি'।
@@ -506,19 +507,38 @@ def extract_order_quantity_number(text: str) -> Optional[int]:
     has_price_or_rate = any(k in cleaned_lower for k in price_keywords + bargain_keywords)
     has_explicit_unit = any(k in cleaned_lower for k in ["পিস", "পিসেস", "pcs", "pc", "pieces", "piece", "কপি", "জন", "সেট", "বানাবো", "বানাব", "বানাতে চাই"])
 
+    # Strip upper-bound comparison phrases like "১০০ এর কম", "১০০ পিসের কম", "১০০ টার কম", "less than 100"
+    cleaned_for_qty = re.sub(
+        r'\d+\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|জন|কপি|সেট)?(?:ের|র|টার|টির)?\s*(?:এর\s*)?(?:কম|নিচে|নীচে|নিম্নে|চেয়ে\s*কম|চেয়ে\s*কম)',
+        ' ',
+        cleaned_lower,
+    )
+    cleaned_for_qty = re.sub(
+        r'(?:less\s+than|under|below)\s*\d+\s*(?:pcs|pc|pieces|piece)?',
+        ' ',
+        cleaned_for_qty,
+    )
+    cleaned_for_qty = re.sub(
+        r'(?:একশত|একশো|একশ)\s*(?:পিস|টা|টি)?(?:ের|র|টার|টির)?\s*(?:এর\s*)?(?:কম|নিচে|নীচে|নিম্নে|চেয়ে\s*কম|চেয়ে\s*কম)',
+        ' ',
+        cleaned_for_qty,
+    ).strip()
+    if not cleaned_for_qty:
+        return None
+
     # If talking about price / per-unit rate without explicit quantity unit, DO NOT treat as quantity!
     if has_price_or_rate and not has_explicit_unit:
         return None
 
     # Range pattern: e.g. "2-3 শত", "2-3 sho", "2-3শ", "200-300 পিস", "৫০-১০০ পিস"
-    m_range_hundreds = re.search(r'(\d+)\s*[-/toথেকে]+\s*(\d+)\s*(?:শত|শ|sho|শো)', cleaned_lower)
+    m_range_hundreds = re.search(r'(\d+)\s*[-/toথেকে]+\s*(\d+)\s*(?:শত|শ|sho|শো)', cleaned_for_qty)
     if m_range_hundreds:
         try:
             return int(m_range_hundreds.group(1)) * 100
         except Exception:
             pass
 
-    m_range = re.search(r'(\d+)\s*[-/toথেকে]+\s*(\d+)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|কপি)?', cleaned_lower)
+    m_range = re.search(r'(\d+)\s*[-/toথেকে]+\s*(\d+)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|কপি)?', cleaned_for_qty)
     if m_range:
         try:
             val = int(m_range.group(1))
@@ -528,7 +548,7 @@ def extract_order_quantity_number(text: str) -> Optional[int]:
             pass
 
     # Hundred multipliers: e.g. "5 শ", "5শ", "5 শত", "২ শত", "৩ শ", "5 sho"
-    m_hundred = re.search(r'(\d+)\s*(?:শত|শ|sho|শো)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|কপি)?', cleaned_lower)
+    m_hundred = re.search(r'(\d+)\s*(?:শত|শ|sho|শো)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|কপি)?', cleaned_for_qty)
     if m_hundred:
         try:
             return int(m_hundred.group(1)) * 100
@@ -537,25 +557,30 @@ def extract_order_quantity_number(text: str) -> Optional[int]:
 
     # Word based numbers in bengali
     bengali_words = [
-        ('এক হাজার', 1000), ('হাজার', 1000), ('পাঁচশত', 500), ('পাঁচশ', 500),
-        ('চারশত', 400), ('চারশ', 400),
-        ('তিনশত', 300), ('তিনশ', 300), ('দুইশত', 200), ('দুইশ', 200),
-        ('একশত', 100), ('একশ', 100), ('নব্বই', 90), ('আশি', 80), ('সत्तर', 70),
-        ('ষাট', 60), ('পঞ্চাশ', 50), ('পঁঞ্চাশ', 50), ('চল্লিশ', 40),
+        ('এক হাজার', 1000), ('হাজার', 1000), ('পাঁচশত', 500), ('পাঁচশো', 500), ('পাঁচশ', 500),
+        ('চারশত', 400), ('চারশো', 400), ('চারশ', 400),
+        ('তিনশত', 300), ('তিনশো', 300), ('তিনশ', 300),
+        ('দুইশত', 200), ('দুইশো', 200), ('দুইশ', 200), ('দুশো', 200),
+        ('দেড়শত', 150), ('দেড়শো', 150), ('দেড়শ', 150),
+        ('একশত', 100), ('একশো', 100), ('একশ', 100),
+        ('পঁচানব্বই', 95), ('নব্বই', 90), ('পঁচাশি', 85), ('আশি', 80),
+        ('পঁচাত্তর', 75), ('সত্তর', 70), ('সत्तर', 70), ('পঁয়ষট্টি', 65), ('ষাট', 60),
+        ('পঞ্চান্ন', 55), ('পঞ্চাশ', 50), ('পঁঞ্চাশ', 50),
+        ('পঁয়তাল্লিশ', 45), ('চল্লিশ', 40), ('পঁয়ত্রিশ', 35),
         ('ত্রিশ', 30), ('তিরিশ', 30), ('পঁচিশ', 25), ('পচিশ', 25),
         ('বিশ', 20), ('কুড়ি', 20), ('পনেরো', 15), ('পনের', 15), ('দশ', 10), ('পাঁচ', 5)
     ]
     for word, val in bengali_words:
         if has_price_or_rate:
-            if re.search(r'(?:^|\s)' + re.escape(word) + r'\s*(?:টা|টি|পিস|টি|পিসেস|pcs|ta|ti|কপি|জন)', cleaned_lower):
+            if re.search(r'(?:^|\s)' + re.escape(word) + r'\s*(?:টা|টি|পিস|পিসেস|pcs|ta|ti|কপি|জন)', cleaned_for_qty):
                 return val
         else:
-            if not re.search(r'(?:^|\s)' + re.escape(word) + r'\s*(?:করে|টাকা|tk|টাকায়|দিব|দেব|রাখ|দে|হবে|\?)', cleaned_lower):
-                if re.search(r'(?:^|\s)' + re.escape(word) + r'(?:\s|$|টা|টি|পিস|টি|পিসেস|pcs|ta|ti|কপি)', cleaned_lower):
+            if not re.search(r'(?:^|\s)' + re.escape(word) + r'\s*(?:করে|টাকা|tk|টাকায়|দিব|দেব|রাখ|দে|হবে|\?)', cleaned_for_qty):
+                if re.search(r'(?:^|\s)' + re.escape(word) + r'(?:\s|$|টা|টি|পিস|পিসেস|pcs|ta|ti|কপি)', cleaned_for_qty):
                     return val
 
     # Match explicit quantity units: e.g. "50 পিস", "100 pcs", "30 টা", "80 টি", "100 জন", "50 কপি"
-    m_unit = re.search(r'(\d+)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|জন|কপি|set|সেট)', cleaned_lower)
+    m_unit = re.search(r'(\d+)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece|জন|কপি|set|সেট)', cleaned_for_qty)
     if m_unit:
         try:
             val = int(m_unit.group(1))
@@ -565,12 +590,70 @@ def extract_order_quantity_number(text: str) -> Optional[int]:
             pass
 
     # Match standalone digit only if it's a small standalone number (e.g. "50", "100", "30", "500") and NOT a phone, rate or price
-    if not has_price_or_rate and re.fullmatch(r'\d{1,5}', cleaned_lower):
-        val = int(cleaned_lower)
+    if not has_price_or_rate and re.fullmatch(r'\d{1,5}', cleaned_for_qty):
+        val = int(cleaned_for_qty)
         if 1 <= val <= 20000:
             return val
 
     return None
+
+def _is_under_100_statement(text: str) -> bool:
+    """Detects explicit statements indicating an order quantity strictly below 100."""
+    if not text:
+        return False
+    t = text.lower()
+    return bool(re.search(
+        r'(?:100|১০০|একশত|একশো|একশ)\s*(?:পিস|পিসেস|টা|টি|pcs|pc|pieces|piece)?(?:ের|র|টার|টির)?\s*(?:এর\s*)?(?:কম|নিচে|নীচে|নিম্নে|চেয়ে\s*কম|চেয়ে\s*কম)'
+        r'|(?:less\s+than|under|below)\s*100\b',
+        t,
+    ))
+
+
+def _is_own_photo_submission_or_non_sample_context(msg: str) -> bool:
+    """
+    Returns True when 'ছবি' / design / item mention is about the customer's OWN student photo submission,
+    timeline, price, or refusal rather than requesting RS Graphics' sample/package photos.
+    """
+    if not msg:
+        return False
+    m = msg.lower()
+
+    submission_markers = (
+        "কিভাবে দিব", "কীভাবে দিব", "কিভাবে দেব", "কীভাবে দেব", "কিভাবে দেবো", "কীভাবে দেবো",
+        "কিভাবে পাঠাব", "কীভাবে পাঠাব", "কিভাবে পাঠাবো", "কীভাবে পাঠাবো",
+        "কোথায় দিব", "কোথায় দিব", "কোথায় দেব", "কোথায় দেব", "কোথায় পাঠাব", "কোথায় পাঠাব",
+        "আপলোড", "সাবমিট", "upload", "submit", "গুগল ফর্ম", "গুগল ফরম", "google form",
+        "দিতে হবে", "পাঠাতে হবে", "দিতে পারব", "পাঠাতে পারব",
+        "তথ্য ও ছবি", "ছবি ও তথ্য", "ছবি এবং তথ্য", "তথ্য এবং ছবি", "লোগো ও ছবি", "ছবি ও লোগো",
+        "ছবির সাইজ", "ছবি সাইজ", "ব্যাকগ্রাউন্ড", "স্টুডেন্টের ছবি", "ছাত্রদের ছবি", "ছাত্র-ছাত্রী",
+        "রেডি নেই", "রেডি নাই", "তুলে রাখিনি", "সংগ্রহ করিনি",
+        "ছবি কি লাগবে", "ছবি লাগবে", "ছবি দিতে", "ছবি ছাড়া", "ছবি ছাড়া", "ছবি ব্যতীত",
+        "ডিজাইন আপনারা", "ডিজাইন কি আপনার", "ডিজাইন করে", "ডিজাইনের চার্জ", "ডিজাইন খরচ",
+    )
+    if any(sm in m for sm in submission_markers):
+        return True
+
+    has_explicit_show = any(sv in m for sv in (
+        "ছবি দেখান", "ছবি পাঠান", "ছবি দেখতে চাই", "ছবি দেখবো", "ছবি দেখব",
+        "স্যাম্পল দেখান", "স্যাম্পল পাঠান", "স্যাম্পল দেখতে চাই", "স্যাম্পল দেখবো",
+        "প্যাকেজের ছবি দেখান", "প্যাকেজের ছবি পাঠান", "প্যাকেজের ছবি দিন", "প্যাকেজের ছবি দেন",
+        "কার্ডের ছবি দেখান", "কার্ডের ছবি পাঠান", "ফিতার ছবি দেখান", "ফিতার ছবি পাঠান", "কভারের ছবি দেখান", "কভারের ছবি পাঠান",
+        "ডিজাইন দেখান", "ডিজাইন পাঠান", "নমুনা দেখান", "নমুনা পাঠান",
+        "দিয়েন", "দিয়েন", "পাঠিয়েন", "পাঠিয়েন", "পাঠান", "দেখান", "ছবি দেন", "ছবি দিন", "ছবি দাও", "show photo", "send photo", "show sample", "send sample",
+    ))
+    if not has_explicit_show:
+        non_sample_q = (
+            "কত দিন", "কয়দিন", "কয়দিন", "কতদিন", "সময় লাগবে", "সময় লাগবে",
+            "দাম কত", "দাম কতো", "রেট কত", "রেট কতো", "কত করে", "কতো করে",
+            "খরচ কত", "খরচ কতো", "কত টাকা", "কত পরবে", "কত পড়বে", "হিসাব দিন", "হিসেব দিন",
+            "কয় পিস", "কত পিস", "ডেলিভারি", "ঠিকানা", "লোকেশন", "অ্যাডভান্স", "কেন দিচ্ছেন", "এগুলো কেন",
+            "স্যাম্পল ছাড়া", "স্যাম্পল ছাড়া", "প্যাকেজ নিতে চাই", "প্যাকেজ অর্ডার",
+        )
+        if any(nq in m for nq in non_sample_q):
+            return True
+
+    return False
+
 
 def analyze_conversation_history_context(conversation_history: list = None, current_message: str = "", sender_id: str = None, workspace_id: int = 1) -> dict:
     """
@@ -675,6 +758,10 @@ def analyze_conversation_history_context(conversation_history: list = None, curr
                     summary_lines.append(f"• কাস্টমার পরিমাণ জানিয়েছেন: {q_val} পিস")
                     if sender_id:
                         set_conversation_order_quantity(sender_id, q_val, workspace_id=workspace_id)
+            elif _is_under_100_statement(c_low):
+                context["known_quantity"] = None
+                if sender_id:
+                    clear_conversation_order_quantity(sender_id, workspace_id=workspace_id)
 
             pkg_num = detect_specific_package_number(c_low)
             if pkg_num is not None:
@@ -695,6 +782,10 @@ def analyze_conversation_history_context(conversation_history: list = None, curr
             context["known_quantity"] = curr_qty
             if sender_id:
                 set_conversation_order_quantity(sender_id, curr_qty, workspace_id=workspace_id)
+    elif _is_under_100_statement(current_message):
+        context["known_quantity"] = None
+        if sender_id:
+            clear_conversation_order_quantity(sender_id, workspace_id=workspace_id)
 
     context["history_summary_text"] = "\n".join(summary_lines)
     return context
@@ -975,7 +1066,7 @@ def build_ready_package_sequence(quantity: int = None, customer_name: str = "Cus
     """
     Returns the ready package sample sequence (Package 01 to 07 in strict serial order):
     1. Package photos (7 photos in strict 1..7 order)
-    2. Voice note (Special offer) ONLY if quantity >= 100 or unspecified
+    2. Voice note (Special offer) strictly ONLY if quantity >= 100 (never for < 100 or unspecified)
     3. Concluding prompt strictly asking which package they like (never asking quantity).
     """
     honorific = detect_customer_gender_title(customer_name)
@@ -1432,7 +1523,7 @@ def evaluate_id_card_workflow(
             and not any(k in msg for k in ["দোকান", "অফিস", "ঠিকানা", "লোকেশন", "বাসা", "শপ", "বাড়ি", "বাড়ি", "কোথায় অবস্থিত"])
         )
     )
-    if is_missing_photos_complaint:
+    if is_missing_photos_complaint and not _is_own_photo_submission_or_non_sample_context(msg):
         has_pkg_context = (
             bot_prompted_ready_packages or packages_already_sent or "প্যাকেজ" in msg
         ) and not bot_prompted_sample_permission
@@ -1768,9 +1859,10 @@ def evaluate_id_card_workflow(
             "response_source": "id_card_package_selection_acknowledged"
         }
 
-    # 0.2 Check Specific Package Request (Requirement 2: Show only the requested package)
+    # 0.2 Check Specific Package Request (Requirement 2: Show only the requested package when user asks to view it)
     specific_pkg_num = detect_specific_package_number(msg)
-    if specific_pkg_num is not None:
+    is_pkg_price_query_02 = any(k in msg for k in ["দাম", "কত", "কতো", "রেট", "প্রাইস", "খরচ", "হবে", "পড়বে", "পরবে", "রাখা"]) and not any(k in msg for k in ["ছবি", "দেখান", "পাঠান", "পিক", "ফটো"])
+    if specific_pkg_num is not None and not is_pkg_price_query_02 and not _is_own_photo_submission_or_non_sample_context(msg):
         img_url = PACKAGE_SPECIFIC_IMAGES.get(specific_pkg_num)
         details = PACKAGE_SPECIFIC_DETAILS.get(specific_pkg_num, "")
         return {
@@ -1890,12 +1982,29 @@ def evaluate_id_card_workflow(
     req_fita = not is_rejecting_package_for_card_sample and any(k in msg for k in ["ফিতা", "রিবন", "ল্যানিয়ার্ড", "ribbon", "lanyard", "fita", "ফিতাগুলো", "ফিতাগুলা", "ফিতার", "ফিতার গুলো", "ফিতাগুলোর"])
     req_cover = not is_rejecting_package_for_card_sample and any(k in msg for k in ["কভার", "হোল্ডার", "holder", "cover", "কভারগুলো", "কভারগুলা", "কভারের", "কভারগুলোর", "কভারগুলার"])
 
-    is_component_photo_req = is_rejecting_package_for_card_sample or is_photo_inquiry or any(k in msg for k in [
-        "কার্ডের ছবি", "ফিতার ছবি", "কভারের ছবি", "কার্ড দেখান", "ফিতা দেখান", "কভার দেখান",
-        "কার্ড দেন", "ফিতা দেন", "কভার দেন", "কার্ডের স্যাম্পল", "ফিতার স্যাম্পল", "কভারের স্যাম্পল",
-        "শুধু কার্ড", "শুধু ফিতা", "শুধু কভার", "কার্ডগুলোর ছবি", "ফিতার গুলোর ছবি", "ফিতাগুলোর ছবি", "কভারগুলোর ছবি",
-        "কার্ডের ফটো", "ফিতার ফটো", "কভারের ফটো", "কার্ডের ডিজাইন", "কার্ড দাও", "ফিতা দাও", "কভার দাও"
-    ]) or (any(k in msg for k in ["কার্ড", "ফিতা", "কভার"]) and any(a in msg for a in ["ছবি", "স্যাম্পল", "পিক", "পিকচার", "ফটো"]))
+    is_component_photo_req = (
+        not _is_own_photo_submission_or_non_sample_context(msg)
+        and (
+            is_rejecting_package_for_card_sample
+            or is_photo_inquiry
+            or any(k in msg for k in [
+                "কার্ডের ছবি", "ফিতার ছবি", "কভারের ছবি", "কার্ড দেখান", "ফিতা দেখান", "কভার দেখান",
+                "কার্ড দেন", "ফিতা দেন", "কভার দেন", "কার্ডের স্যাম্পল", "ফিতার স্যাম্পল", "কভারের স্যাম্পল",
+                "শুধু কার্ডের ছবি", "শুধু ফিতার ছবি", "শুধু কভারের ছবি",
+                "কার্ডগুলোর ছবি", "ফিতার গুলোর ছবি", "ফিতাগুলোর ছবি", "কভারগুলোর ছবি",
+                "কার্ডের ফটো", "ফিতার ফটো", "কভারের ফটো", "কার্ডের ডিজাইন দেখান",
+                "কার্ড দাও", "ফিতা দাও", "কভার দাও"
+            ])
+            or (
+                any(k in msg for k in ["কার্ড", "ফিতা", "কভার"])
+                and any(a in msg for a in ["ছবি", "স্যাম্পল", "পিক", "পিকচার", "ফটো"])
+                and (
+                    is_photo_inquiry
+                    or any(k in msg for k in ["শুধু কার্ড", "শুধু ফিতা", "শুধু কভার", "কার্ডের ছবি", "ফিতার ছবি", "কভারের ছবি", "কার্ডের স্যাম্পল", "ফিতার স্যাম্পল", "কভারের স্যাম্পল"])
+                )
+            )
+        )
+    )
 
     has_package_term = any(k in msg for k in ["প্যাকেজ", "পেকেজ"]) and not is_rejecting_package_for_card_sample
 
@@ -2097,9 +2206,25 @@ def evaluate_id_card_workflow(
         (has_quoted_package_reply and any(k in user_actual_msg for k in ["এটি", "এটা", "এইটা", "?", "কত", "দাম", "রেট"]))
     )
 
-    is_agreeing_to_ready_packages = (bot_prompted_ready_packages and is_agreeing) or (
-        (samples_already_sent and not packages_already_sent) and (
-            is_agreeing or any(k in user_actual_msg for k in ["ভালো", "সুন্দর", "পাঠান", "দেখান", "দিন", "দেন", "ঠিক আছে"])
+    is_non_photo_followup = (
+        is_photo_refusal_message(msg)
+        or _is_own_photo_submission_or_non_sample_context(msg)
+        or any(later in msg for later in ["পরে জানাব", "পরে বলব", "পরে দেখব", "পরে নিব", "পরে করব"])
+        or bool(re.search(r'(?:^|\s)(?:পরে|থাক|later)(?:\s|$|[?!।,])', msg))
+        or (
+            not has_pkg_view_verb
+            and not has_pkg_photo_word
+            and (
+                is_price_or_bargaining_intent
+                or any(k in user_actual_msg for k in ["?", "দাম", "কত", "কতো", "রেট", "চার্জ", "সময়", "কবে", "কয়দিন", "কয়দিন", "ডেলিভারি", "ঠিকানা", "পিস"])
+            )
+        )
+    )
+    is_agreeing_to_ready_packages = (not is_non_photo_followup) and (
+        (bot_prompted_ready_packages and is_agreeing) or (
+            (samples_already_sent and not packages_already_sent) and (
+                is_agreeing or any(k in user_actual_msg for k in ["ভালো", "সুন্দর", "পাঠান", "দেখান", "দিন", "দেন", "ঠিক আছে"])
+            )
         )
     )
     is_asking_package_photos_with_price = (
@@ -2161,15 +2286,24 @@ def evaluate_id_card_workflow(
         }
 
     # Case C3: Initial General Sample Request ("স্যাম্পল দেখতে চাই" / "স্যাম্পল দিন" / "ছবি পাঠান" / "কাজের নমুনার পিক দিন")
-    is_general_sample_request = any(k in msg for k in [
-        "স্যাম্পল", "স্যাম্পল দেখান", "স্যাম্পল পাঠান", "স্যাম্পল দিন", "স্যাম্পল দেন", "স্যাম্পল দেখতে চাই",
-        "ছবি দেখান", "ছবি পাঠান", "ছবি দিন", "ছবি দেন", "ছবি দেখাও", "ছবি পাঠাও", "ছবি দেখতে চাই",
-        "কাজের ছবি", "কাজের স্যাম্পল", "কাজ দেখতে চাই", "স্যাম্পল চাই",
-        "নমুনা", "নমুনার", "কাজের নমুনা", "পিক দিন", "পিক দেন", "পিক দেখান", "পিক পাঠান", "পিক দাও",
-        "পিকচার", "ফটো দিন", "ফটো দেন", "ফটো দেখান", "ফটো পাঠান"
-    ]) and not any(k in msg for k in ["প্যাকেজ", "পেকেজ", "রেডি", "কার্ড", "ফিতা", "কভার", "দাম"])
+    is_general_sample_request = (
+        not is_photo_refusal_message(msg)
+        and not _is_own_photo_submission_or_non_sample_context(msg)
+        and (
+            msg in ["স্যাম্পল", "স্যাম্পল?", "সাম্পল", "সাম্পল?", "নমুনা", "নমুনা?"]
+            or any(k in msg for k in [
+                "স্যাম্পল দেখান", "স্যাম্পল পাঠান", "স্যাম্পল দিন", "স্যাম্পল দেন", "স্যাম্পল দেখতে চাই",
+                "ছবি দেখান", "ছবি পাঠান", "ছবি দিন", "ছবি দেন", "ছবি দেখাও", "ছবি পাঠাও", "ছবি দেখতে চাই",
+                "কাজের ছবি", "কাজের স্যাম্পল", "কাজ দেখতে চাই", "স্যাম্পল চাই",
+                "নমুনা দেখান", "নমুনা পাঠান", "নমুনা দিন", "নমুনা দেন", "কাজের নমুনা", "নমুনার পিক",
+                "পিক দিন", "পিক দেন", "পিক দেখান", "পিক পাঠান", "পিক দাও",
+                "পিকচার দেখান", "পিকচার পাঠান", "ফটো দিন", "ফটো দেন", "ফটো দেখান", "ফটো পাঠান"
+            ])
+        )
+        and not any(k in msg for k in ["প্যাকেজ", "পেকেজ", "রেডি", "কার্ড", "ফিতা", "কভার", "দাম"])
+    )
 
-    is_agreeing_to_initial_samples = bot_prompted_sample_permission and not bot_prompted_ready_packages and is_agreeing
+    is_agreeing_to_initial_samples = bot_prompted_sample_permission and not bot_prompted_ready_packages and is_agreeing and not is_non_photo_followup
 
     if is_general_sample_request or is_agreeing_to_initial_samples:
         comp_seq = build_initial_component_sample_sequence(customer_name=customer_name, workspace_id=workspace_id)
@@ -2496,6 +2630,10 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
     if is_photo_refusal_message(msg):
         return False
 
+    # 1.5 Block when customer is discussing their own photo upload, missing photos, design service, or timeline/price
+    if _is_own_photo_submission_or_non_sample_context(msg):
+        return False
+
     # 2. Standalone phone numbers or price inquiries without photo keywords are NOT consent
     cleaned_digits = re.sub(r'\D', '', msg)
     if len(cleaned_digits) >= 10 and not any(k in msg for k in ["ছবি", "স্যাম্পল", "পিক", "ফটো"]):
@@ -2517,7 +2655,7 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
         "নমুনা দেখান", "নমুনা পাঠান", "নমুনা দেন", "নমুনা দিন", "নমুনা দেখতে চাই",
         "প্যাকেজ দেখতে চাই", "প্যাকেজ দেখতে চাচ্ছি", "প্যাকেজ দেখাও", "প্যাকেজ দেখান", "প্যাকেজ পাঠান",
         "রেট সহ ছবি দেন", "দাম সহ ছবি পাঠান", "দাম সহ ছবি দেন", "ছবি দেন দাম সহ", "ছবি দেন রেট সহ", "ছবি দেন কত করে", "দাম সহ ছবি", "রেট সহ ছবি",
-        "ছবি পাঠান তো দেখি", "ছবি দেন দেখি", "একটু দেখি ছবি", "একটু দেখতে চাই",
+        "ছবি পাঠান তো দেখি", "ছবি দেন দেখি", "একটু দেখি ছবি", "একটু দেখতে চাই", "আগে দেখি",
         "স্যাম্পল দেখান", "স্যাম্পল পাঠান", "স্যাম্পল দেন", "স্যাম্পল দিন", "স্যাম্পল দাও", "স্যাম্পল দেও", "স্যাম্পল দিয়েন",
         "স্যাম্পল দিয়েন", "স্যাম্পল দেখতে চাই", "স্যাম্পল চাই", "স্যাম্পল পাঠাও", "স্যাম্পল দেখাও", "স্যাম্পল দিন প্লিজ",
         "পিক দেখান", "পিক দেন", "পিক দিন", "পিক দাও", "পিক পাঠান", "পিকচার দেখান", "পিকচার পাঠান", "পিকচার দাও",
@@ -2561,26 +2699,33 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
     has_photo_or_sample = any(k in msg for k in [
         "ছবি", "স্যাম্পল", "সাম্পল", "পিক", "পিকচার", "ফটো", "নমুনা", "ডিজাইন", "design", "photo", "pic", "picture", "sample", "image", "ক্যাটালগ", "catalog"
     ])
-    has_action_request = any(k in msg for k in [
-        "দেখান", "পাঠান", "দিন", "দেন", "দাও", "দেও", "পাঠাও", "দেখাও", "দেখতে চাই", "চাই", "চাচ্ছি",
-        "দিয়েন", "দিয়েন", "দিবেন", "পাঠাবেন", "সেন্ড", "send", "show", "দিলে ভালো", "দিলে ভালো হয়", "দেখবো", "দেখি"
+    has_pkg_view_verb = any(k in msg for k in [
+        "দেখান", "পাঠান", "পাঠাও", "দেখাও", "দেখতে চাই", "দেখতে চাচ্ছি",
+        "পাঠাবেন", "সেন্ড", "send", "show", "দেখবো", "দেখি"
     ])
-    if has_pkg and (has_photo_or_sample or has_action_request):
+    if has_pkg and (has_photo_or_sample or has_pkg_view_verb) and not any(k in msg for k in ["হিসাব দিন", "হিসেব দিন", "প্যাকেজ নিতে চাই", "প্যাকেজ অর্ডার"]):
         return True
 
-    # Check combinations: (ছবি/স্যাম্পল/পিক/ফটো/নমুনা/ডিজাইন) + action request
+    # Strip duration words containing 'দিন' (e.g. 'কত দিন', '৫ দিন') before verb check
+    msg_no_duration = re.sub(
+        r'(?:কত|কয়|কয়|প্রতি|কিছু|এক|দুই|তিন|চার|পাঁচ|ছয়|সাত|আট|নয়|দশ|\d+)\s*দিন(?:ে|ের)?',
+        ' ',
+        msg,
+    )
+    msg_no_duration = re.sub(r'\b(?:কতদিন|কয়দিন|কয়দিন|কতদিনে|প্রতিদিন)\b', ' ', msg_no_duration)
+
+    # Check combinations: (ছবি/স্যাম্পল/পিক/ফটো/নমুনা/ডিজাইন) + explicit viewing/request term (never 'হবে'/'যাবে'/'তো'/'আছে'/'দিলে')
     photo_terms = ["ছবি", "স্যাম্পল", "সাম্পল", "পিক", "পিকচার", "ফটো", "নমুনা", "ডিজাইন", "design", "photo", "pic", "picture", "sample", "image", "ক্যাটালগ", "catalog"]
     req_terms = [
         "দেখান", "পাঠান", "দিন", "দেন", "দাও", "দেও", "পাঠাও", "দেখাও", "দেখতে চাই", "চাই", "চাচ্ছি",
-        "দিয়েন", "দিয়েন", "দিবেন", "পাঠাবেন", "সেন্ড", "send", "show", "দিলে ভালো", "দিলে ভালো হয়", "দিলে", "দেখবো", "দেখি",
-        "আসেনি", "আসে নাই", "পাইনি", "পায়নি", "পাই নাই", "পায় নাই", "দেননি", "দেওনি", "পাঠাননি", "পাঠাওনি", "কোথায়", "কই",
-        "যাবে", "হবে", "আছে", "তো"
+        "দিয়েন", "দিয়েন", "দিবেন", "পাঠাবেন", "সেন্ড", "send", "show", "দিলে ভালো", "দিলে ভালো হয়", "দেখবো", "দেখি",
+        "আসেনি", "আসে নাই", "পাইনি", "পায়নি", "পাই নাই", "পায় নাই", "দেননি", "দেওনি", "পাঠাননি", "পাঠাওনি", "কোথায়", "কই"
     ]
-    if any(pt in msg for pt in photo_terms) and any(rt in msg for rt in req_terms):
+    if any(pt in msg_no_duration for pt in photo_terms) and any(rt in msg_no_duration for rt in req_terms):
         return True
 
     # If message contains 2 or more distinct photo/sample terms (e.g. "স্যাম্পল গুলোর ছবি")
-    if sum(1 for pt in ["ছবি", "স্যাম্পল", "পিক", "ফটো", "নমুনা", "ডিজাইন"] if pt in msg) >= 2:
+    if sum(1 for pt in ["ছবি", "স্যাম্পল", "পিক", "ফটো", "নমুনা", "ডিজাইন"] if pt in msg_no_duration) >= 2:
         return True
 
     # Specific package with viewing verb (e.g. "প্যাকেজ ৩ দেখান", "প্যাকেজ ২ এর ছবি")
@@ -2588,28 +2733,37 @@ def has_customer_consented_or_requested_photos(user_msg: str, conversation_histo
         if any(v in msg for v in ["দেখান", "দেখাও", "পাঠান", "পাঠাও", "দিন", "দেন", "দাও", "ছবি", "পিক", "দেখতে চাই"]):
             return True
 
-    # 4. Check affirmative agreement following agent's photo offer
+    # 4. Check affirmative agreement following agent's EXPLICIT photo offer
     is_agreeing = is_affirmative_agreement(msg)
+    is_non_photo_answer_or_q = (
+        any(later in msg for later in ["পরে জানাব", "পরে বলব", "পরে দেখব", "পরে নিব", "পরে করব"])
+        or bool(re.search(r'(?:^|\s)(?:পরে|থাক|later)(?:\s|$|[?!।,])', msg))
+        or (extract_order_quantity_number(msg) is not None and not any(pt in msg for pt in photo_terms))
+        or (
+            not any(v in msg for v in ["পাঠান", "দেখান", "পাঠাও", "দেখাও", "দিন", "দেন", "দাও", "দেখতে চাই", "সেন্ড", "send", "show", "আগে দেখি", "দেখি"])
+            and any(qm in msg for qm in ["?", "দাম", "কত", "কতো", "রেট", "ডেলিভারি", "কবে", "কয়দিন", "কয়দিন", "ঠিকানা", "কিভাবে", "কীভাবে", "ফর্ম", "ফরম"])
+        )
+    )
 
-    if is_agreeing and conversation_history:
+    if is_agreeing and not is_non_photo_answer_or_q and conversation_history:
         # Check up to the last 3 bot turns (in case a short intermediate reply appeared)
         bot_turns_checked = 0
         for h in reversed(conversation_history[-8:]):
             role = str(h.get("sender_role") or h.get("sender") or h.get("sender_type") or h.get("role") or "").lower()
             if role in ("bot", "assistant", "ai", "seller"):
-                if h.get("media_url") or h.get("image_url"):
-                    break
                 b_text = str(h.get("content") or h.get("text") or "").lower()
+                if not b_text and (h.get("media_url") or h.get("image_url")):
+                    break
                 if any(p in b_text for p in [
                     "স্যাম্পল ছবিগুলো পাঠাবো", "ছবিগুলো পাঠাবো", "স্যাম্পল পাঠাবো", "স্যাম্পল দেব", "ছবি পাঠাব",
                     "স্যাম্পল ছবিগুলো পাঠাব", "ছবি পাঠাবো কি", "স্যাম্পল পাঠাবো কি", "ছবি পাঠাবো", "স্যাম্পল ছবি পাঠাবো",
                     "ছবি দেখতে চান", "স্যাম্পল দেখতে চান", "রেডি প্যাকেজের ছবি ও রেট দেখতে চাচ্ছেন",
                     "রেডি প্যাকেজগুলোর ছবি ও বিস্তারিত পাঠাবো", "স্যাম্পলগুলো কি পাঠাবো", "স্যাম্পল ছবিগুলো দেখতে চাচ্ছেন",
                     "স্যাম্পল পাঠাতে পারি", "ছবি পাঠাতে পারি", "ছবি কি পাঠাব", "ছবি কি পাঠাবো", "স্যাম্পল কি পাঠাব", "স্যাম্পল কি পাঠাবো",
-                    "প্যাকেজগুলোর ছবি", "রেডি প্যাকেজের ছবি", "প্যাকেজের ছবি"
+                    "প্যাকেজগুলোর ছবি ও বিস্তারিত পাঠাবো", "রেডি প্যাকেজের ছবি ও বিস্তারিত পাঠাবো"
                 ]) or (
-                    any(k in b_text for k in ["ছবি", "স্যাম্পল", "সাম্পল", "প্যাকেজ", "পেকেজ", "কার্ড", "কভার", "ফিতা"]) and
-                    any(q in b_text for q in ["পাঠাব", "পাঠাবো", "পাঠাতে", "দেখাব", "দেখাবো", "দেখতে", "দেব", "দেবো", "দিতে", "চাই", "চাচ্ছেন", "চান", "দিব", "দিবো", "পাঠাই", "দেখাই", "?"])
+                    any(k in b_text for k in ["ছবি", "স্যাম্পল", "সাম্পল"]) and
+                    any(q in b_text for q in ["পাঠাব", "পাঠাবো", "পাঠাতে", "দেখাব", "দেখাবো", "দেখতে চান", "দেখতে চাচ্ছেন", "দেখতে চাই", "পাঠাতে পারি", "?"])
                 ):
                     return True
                 bot_turns_checked += 1
@@ -2667,7 +2821,7 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
         "দেখান", "পাঠান", "দিন", "দেন", "দাও", "দেখতে", "দেখাও", "পাঠাও",
         "দিবেন", "পাঠাবেন", "দেখাবেন", "ছবি", "পিক", "স্যাম্পল", "send", "show", "photo", "image", "pic"
     ])
-    allow_dynamic_match = has_consent or bot_promising_photos or has_view_verb
+    allow_dynamic_match = has_consent or (is_voice_user_msg and bot_promising_photos)
 
     if allow_dynamic_match:
         # Dynamic Product Catalog & Admin-Uploaded Image Matching (supports NEW and OLD updated products!)
@@ -2737,7 +2891,7 @@ def detect_sample_photos_to_send(user_msg: str, conversation_history: list = Non
         except Exception as dyn_img_err:
             print(f"[Dynamic Product Image Match Notice]: {dyn_img_err}")
 
-    if not (has_consent or (bot_promising_photos and not is_pure_price_or_qty_query)):
+    if not (has_consent or (is_voice_user_msg and bot_promising_photos)):
         return []
 
     # Specific Package Check (Requirement 2: Return only that 1 package image)
@@ -2841,7 +2995,8 @@ def detect_saved_media_to_send(
     bot_reply: str = "",
     workspace_id: int = 1,
     matched_images: list = None,
-    has_customer_image: bool = False
+    has_customer_image: bool = False,
+    order_quantity: Optional[int] = None
 ) -> dict:
     """Detects if customer requested a demo video or triggered an admin-uploaded voice note / media."""
     msg = (user_msg or "").strip().lower()
@@ -2923,8 +3078,16 @@ def detect_saved_media_to_send(
             combined = f"{v_title} {v_desc}"
 
             # Guard built-in legacy voice files strictly to their exact purpose!
+            # Package special offer voice ONLY goes when order_quantity >= 100 (NEVER for < 100 or unspecified!)
             if "ptt-20260119-wa0105" in v_url_low:
-                if (pkg_imgs_sent_count >= 2 and not is_other_product_turn) or any(k in msg for k in ["প্যাকেজ অফার ভয়েস", "প্যাকেজের ভয়েস"]):
+                if (
+                    order_quantity is not None
+                    and order_quantity >= 100
+                    and (
+                        (pkg_imgs_sent_count >= 2 and not is_other_product_turn)
+                        or any(k in msg for k in ["প্যাকেজ অফার ভয়েস", "প্যাকেজের ভয়েস"])
+                    )
+                ):
                     ensure_media_file_restored(v_url)
                     res["voice_url"] = v_url
                     break
@@ -2946,7 +3109,8 @@ def detect_saved_media_to_send(
                 ("order_closing" in combined and any(w in msg for w in ["অর্ডার কনফার্ম", "কনফার্ম", "ঠিকানা দিলাম"])) or
                 (bool(kw_tokens) and any(kt in msg for kt in kw_tokens))
             )
-            if trigger_hit:
+            is_pkg_voice_entry = ("প্যাকেজ" in combined and any(pk in combined for pk in ["অফার", "বাল্ক", "১০০", "100"]))
+            if trigger_hit and (not is_pkg_voice_entry or (order_quantity is not None and order_quantity >= 100)):
                 ensure_media_file_restored(v_url)
                 res["voice_url"] = v_url
                 break
@@ -3129,7 +3293,15 @@ async def process_customer_message(
     if not api_key:
         fallback_reply = generate_smart_fallback_reply(message_text, customer_name, workspace_id=ws_id, page_id=page_id)
         matched_imgs = detect_sample_photos_to_send(message_text, conversation_history, fallback_reply, workspace_id=ws_id)
-        media_found = detect_saved_media_to_send(message_text, fallback_reply, workspace_id=ws_id)
+        fallback_qty_ctx = analyze_conversation_history_context(conversation_history, message_text, sender_id=sender_id, workspace_id=ws_id)
+        media_found = detect_saved_media_to_send(
+            message_text,
+            fallback_reply,
+            workspace_id=ws_id,
+            matched_images=matched_imgs,
+            has_customer_image=has_incoming_customer_image,
+            order_quantity=fallback_qty_ctx.get("known_quantity"),
+        )
         return {
             "reply_text": fallback_reply,
             "voice_url": media_found.get("voice_url", ""),
@@ -3582,7 +3754,8 @@ async def process_customer_message(
             bot_reply=clean_reply,
             workspace_id=ws_id,
             matched_images=matched_images,
-            has_customer_image=has_incoming_customer_image
+            has_customer_image=has_incoming_customer_image,
+            order_quantity=known_qty_in_history
         )
         matched_video_url = media_found.get("video_url", "")
         matched_voice_url = media_found.get("voice_url", "")
